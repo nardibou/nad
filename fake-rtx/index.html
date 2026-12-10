@@ -36,8 +36,9 @@ label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:v
 <label><input id="dn" type="checkbox" checked> إزالة الضوضاء (Denoiser)</label>
 <label><input id="aa" type="checkbox" checked> تنعيم الحواف الهندسي الذكي (GSAA)</label>
 <label><input id="aad" type="checkbox"> إظهار الحواف المكتشفة</label>
+<label><input id="pd" type="checkbox" checked> التنبؤ بالحواف من التعلّم (بدل الأشعة)</label>
 <label><input id="cmp" type="checkbox"> مقارنة: RT حقيقي | Fake RTX</label>
-<label><input id="dbg" type="checkbox"> إظهار مناطق التصحيح (أشعة حقيقية)</label>
+<label><input id="dbg" type="checkbox"> إظهار مناطق التصحيح (أزرق: أشعة · أخضر: تنبؤ)</label>
 <div id="st"></div><div id="gpu"></div></div>
 <div id="pal">
  <div class="it" draggable="true" data-k="red"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#ff9a8a,#b3170e 60%,#4a0602)"></div>كرة حمراء</div>
@@ -63,7 +64,7 @@ in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
 const PT=`#version 300 es
 precision highp float;
 #define ZERO min(uFrame,0)
-uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8],uOB;uniform int uON;uniform int uLayer,uPass;uniform highp sampler3D uF0,uF1,uF2,uF3,uF4,uF5;uniform float uFOk;uniform float uSplit,uDbg,uVOk,uJit,uAA,uAADbg;
+uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV,uVG,uVGB;uniform float uPred;uniform vec4 uOP[8],uOS[8],uOB;uniform int uON;uniform int uLayer,uPass;uniform highp sampler3D uF0,uF1,uF2,uF3,uF4,uF5;uniform float uFOk;uniform float uSplit,uDbg,uVOk,uJit,uAA,uAADbg;
 layout(location=0) out vec4 o;layout(location=1) out vec4 o1;
 const float PI=3.14159265;
 // pixel footprint (half width, metres) of the current shading point; 0 = unfiltered (learning passes)
@@ -233,6 +234,28 @@ vec4 vvis(vec3 p,vec3 n,out vec2 bd){
  if(ws<.01)return vec4(0,0,1,1);
  bd=vec2(hs.x>0.?hw.x/hs.x:0.,hs.y>0.?hw.y/hs.y:0.);
  vec2 dg=hi-lo;return vec4(s/ws,step(.02,max(dg.x,ed.x)),step(.02,max(dg.y,ed.y)));}
+// PREDICTION: each of the 8 nearest cells that learned an edge evaluates its edge model at this point (no new rays).
+// Centre of a soft edge -> grey; a narrow (contact) edge -> leans fully to lit or shadow, exactly as wide as the real
+// penumbra. Cells without an edge only fill in far from edges (low weight), so they cannot blur it.
+// x = predicted visibility, y = confidence (1 = trust, 0 = trace real rays)
+vec2 predictL(int L,vec3 p,vec3 n,float w){
+ if(uVOk<.5)return vec2(0);
+ vec3 pa=p+n*.06,g=(pa-VO)/VS;
+ if(any(lessThan(g,vec3(-.5)))||any(greaterThan(g,vec3(VN)-.5)))return vec2(0);
+ g=clamp(g,vec3(0),vec3(VN-1)-.001);   // the floor sits half a cell below the first layer
+ vec3 b=floor(g),f=g-b;float s=0.,ws=0.,rs=0.,ne=0.,lo=1.,hi=0.;
+ for(int i=ZERO;i<8;i++){ivec3 o=ivec3(i&1,(i>>1)&1,(i>>2)&1),q=ivec3(b)+o;vec4 c=texelFetch(uV,q,0);
+  vec3 x=VO+vec3(q)*VS;if(c.b<.5||dot(x-p,n)<-.03)continue;
+  vec4 G=L==0?texelFetch(uVG,q,0):texelFetch(uVGB,q,0);vec3 t=mix(1.-f,f,vec3(o));
+  float w8=t.x*t.y*t.z+1e-3,Ln=length(G.xyz),v=L==0?c.r:c.g,far=L==0?floor(c.a*.25)*.125:c.b-1.;
+  if(Ln>.5){float P=max(2.*w*far,.004);v=pen((dot(G.xyz/Ln,pa-x)-G.w)/(.5*P));rs=max(rs,Ln-1.);ne+=1.;}
+  else w8*=.05;
+  s+=v*w8;ws+=w8;lo=min(lo,L==0?c.r:c.g);hi=max(hi,L==0?c.r:c.g);}
+ if(ws<=0.)return vec2(0);
+ // no cell in reach learned an edge: the light varies smoothly here (tiny differences such as .97 vs 1 only),
+ // so the interpolated value is already the answer. A big jump without a learned edge keeps real rays.
+ if(ne<1.)return vec2(s/ws,1.-step(.3,hi-lo));
+ return vec2(s/ws,1.-smoothstep(.2,.32,rs));}   // corners are measured with 4 rays: misfit below ~.2 is quantisation
 vec3 fakeShade(vec3 p,vec3 n,vec3 v,M m,vec3 Rr,bool wantR,inout float tr,out vec3 Er){
  vec3 po=p+n*.004,r=vec3(0);vec2 bd;vec4 V=vvis(p,n,bd);
  for(int i=ZERO;i<2;i++){   // 0 = sun, 1 = brazier: one shadow routine for both lights
@@ -245,7 +268,9 @@ vec3 fakeShade(vec3 p,vec3 n,vec3 v,M m,vec3 Rr,bool wantR,inout float tr,out ve
   // that soft gradient, so it is used as is. Narrow penumbrae (contact shadows) are too sharp for 12.5 cm voxels
   // and are cone-traced instead.
   float wide=smoothstep(.18,.3,2.*w*far),a=0.,b=0.;
-  if(ex&&wide<1.){a=coneSh(po,l,w,tmax);tr=1.;}
+  if(ex&&wide<1.){vec2 pr=uPred>.5?predictL(i,p,n,w):vec2(0);
+   if(pr.y>.99){a=pr.x*dynSh(po,l,w,tmax);tr=max(tr,.5);}   // predicted: no static shadow rays
+   else{a=coneSh(po,l,w,tmax);if(pr.y>0.)a=mix(a,pr.x*dynSh(po,l,w,tmax),pr.y);tr=1.;}}
   if((!ex||wide>0.)&&vis>0.)b=vis*dynSh(po,l,w,tmax);
   r+=brdf(m,n,v,l,w)*Li*(ex?mix(a,b,wide):b);}
  // irradiance toward the normal, and (for rough reflections) toward the reflection lobe: one lookup routine
@@ -342,7 +367,7 @@ void main(){
   if(b>1){float q=max(thr.r,max(thr.g,thr.b));if(rnd()>q)break;thr/=q;}
  }
 #endif
- if(uDbg>.5&&tr>0.)acc=acc*.35+vec3(0,.8,1.4)*alb0;
+ if(uDbg>.5&&tr>0.)acc=acc*.35+(tr>.75?vec3(0,.8,1.4):vec3(.2,1.3,.2))*alb0;
  if(any(isnan(acc))||any(isinf(acc)))acc=vec3(0);   // one bad pixel must never spread through history and the denoiser
  float la=dot(acc,vec3(.2126,.7152,.0722));acc*=min(1.,12./max(la,1e-4));acc/=alb0;   // luminance clamp keeps hue (no coloured speckles)                  // firefly clamp + demodulate (filter light only, keep texture sharp)
  // world-space temporal reprojection: find where this surface point was last frame
@@ -433,10 +458,31 @@ const FINE=HEAD3.replace('out vec4 o2;','out vec4 o2;layout(location=3) out vec4
  o=vec4(px,1);o1=vec4(nx,1);o2=vec4(py,1);o3=vec4(ny,1);o4=vec4(pz,1);o5=vec4(nz,1);}`;
 const pf=prog(PT.replace('precision highp float;','#define FAKE\nprecision highp float;'),'Fake RTX'),sh=prog(SHOW,'Display'),pb=prog(PROBE,'Light probes');
 // ===== LEARNING PASS: each voxel stores soft sun + brazier visibility measured with real rays (6 slices per frame)
-const VOL=PT.split('void main(){')[0]+`void main(){
+const VOL=HEAD3+`float penV(float x){x=clamp(x,-1.,1.);return .25*(1.+x)*(1.+x)*(2.-x);}
+// one real ray toward light L (0 sun, 1 brazier centre)
+float visL(vec3 q,int L){if(map(q).x<=.005)return -1.;if(L==0)return march(q,uSun).x<0.?1.:0.;
+ vec2 h=march(q,normalize(BZ-q));return h.y>3.5&&h.y<4.5?1.:0.;}
+// PREDICTOR, learned once from the real rays: the light edge crossing this cell is modelled as a soft step
+//   vis(x) = pen((n.(x - centre) - e) / (P/2)),  P = real penumbra width from the learned blocker distance.
+// n = edge normal from the corner samples; e = best fit to all 9 measurements, then refined by bisecting with real
+// rays (~3 mm). Returned: rgb = n * (1 + misfit), a = e. Misfit is high where one edge cannot explain the light
+// (shadow corners, several blockers): those cells keep real rays at render time.
+vec4 fitEdge(int L,vec3 pp,float cen,float cv[8],vec3 gr,float Pw){
+ vec3 nn=normalize(gr);float R=VS*.9+.5*Pw,best=1e9,eS=0.,eN=0.;
+ for(int pass=0;pass<2;pass++)for(int k=0;k<33;k++){float e=-R+2.*R*float(k)/32.,err=abs(cen-penV(-e/(.5*Pw)))*2.;
+  for(int c=0;c<8;c++){if(cv[c]<0.)continue;vec3 sg=vec3(c&1,(c>>1)&1,(c>>2)&1)*2.-1.;
+   err=max(err,abs(cv[c]-penV((dot(nn,sg)*VS*.5-e)/(.5*Pw))));}
+  if(pass==0)best=min(best,err);else if(err<=best+.02){eS+=e;eN+=1.;}}   // centre of the best-fitting interval
+ float e=eS/max(eN,1.),a=e-VS*.35,b=e+VS*.35,va=visL(pp+nn*a,L),vb=visL(pp+nn*b,L);
+ if(va>=0.&&vb>=0.&&va!=vb){for(int k=ZERO;k<6;k++){float m=.5*(a+b);if(visL(pp+nn*m,L)==va)a=m;else b=m;}e=.5*(a+b);}
+ float res=abs(cen-penV(-e/(.5*Pw)));
+ for(int c=0;c<8;c++){if(cv[c]<0.)continue;vec3 sg=vec3(c&1,(c>>1)&1,(c>>2)&1)*2.-1.;res=max(res,abs(cv[c]-penV((dot(nn,sg)*VS*.5-e)/(.5*Pw))));}
+ return vec4(nn*(1.+min(res,1.)),e);}
+void main(){
  vec3 pp=VO+vec3(ivec3(ivec2(gl_FragCoord.xy),uLayer))*VS;
- o1=vec4(0);if(map(pp).x<0.){o=vec4(0);return;}   // inside geometry: invalid
+ o1=vec4(0);o2=vec4(0);if(map(pp).x<0.){o=vec4(0);return;}   // inside geometry: invalid
  vec2 sum=vec2(0),lo=vec2(1),hi=vec2(0),cen=vec2(-1),dmin=vec2(1e9);float n=0.;
+ vec3 gp=vec3(0),gn=vec3(0),bp=vec3(0),bn=vec3(0),cp=vec3(0),cn=vec3(0);float cv[8],cb[8];for(int c=0;c<8;c++){cv[c]=-1.;cb[c]=-1.;}
  for(int c=ZERO;c<9;c++){vec3 q=pp+(c==0?vec3(0):(vec3((c-1)&1,((c-1)>>1)&1,((c-1)>>2)&1)*2.-1.)*VS*.5);
   if(map(q).x<.01)continue;
   int g=c==0?6:2,gb=c==0?4:2;float sv=0.,bv=0.,fg=float(g),fb=float(gb);
@@ -445,16 +491,26 @@ const VOL=PT.split('void main(){')[0]+`void main(){
   vec3 lc=BZ-q;float ld=length(lc),ctm=sqrt(max(0.,1.-.0484/(ld*ld)));
   for(int k=ZERO;k<16;k++){if(k>=gb*gb)break;float cz=1.-(float(k%gb)+.5)/fb*(1.-ctm),sz=sqrt(1.-cz*cz),ph=2.*PI*(float(k/gb)+.5)/fb;
    vec2 lh=march(q,onb(lc/ld)*vec3(cos(ph)*sz,sin(ph)*sz,cz));if(lh.y>3.5&&lh.y<4.5)bv+=1.;else if(lh.x>0.)dmin.y=min(dmin.y,lh.x);}
-  vec2 v=vec2(sv/(fg*fg),bv/(fb*fb));if(c==0)cen=v;sum+=v;lo=min(lo,v);hi=max(hi,v);n+=1.;}
+  vec2 v=vec2(sv/(fg*fg),bv/(fb*fb));if(c==0)cen=v;sum+=v;lo=min(lo,v);hi=max(hi,v);n+=1.;
+  if(c>0){vec3 sg=vec3((c-1)&1,((c-1)>>1)&1,((c-1)>>2)&1)*2.-1.;cv[c-1]=v.x;cb[c-1]=v.y;
+   gp+=step(0.,sg)*v.x;bp+=step(0.,sg)*v.y;cp+=step(0.,sg);gn+=step(sg,vec3(0))*v.x;bn+=step(sg,vec3(0))*v.y;cn+=step(sg,vec3(0));}}
  if(n<1.){o=vec4(0);return;}
- vec2 d=hi-lo;
+ vec2 d=hi-lo;vec3 ax=step(.5,cp)*step(.5,cn);   // axes with corners inside geometry carry no gradient
+ vec3 grS=ax*(gp/max(cp,1.)-gn/max(cn,1.))/VS,grB=ax*(bp/max(cp,1.)-bn/max(cn,1.))/VS;
+ if(cen.x>=0.){
+  if(d.x>0.&&dmin.x<1e8&&length(grS)>1e-3)o1=fitEdge(0,pp,cen.x,cv,grS,max(2.*.022*dmin.x,.004));
+  if(d.y>0.&&dmin.y<1e8&&length(grB)>1e-3)o2=fitEdge(1,pp,cen.y,cb,grB,max(2.*.22/length(BZ-pp)*dmin.y,.004));}
  // b = 1 (valid) + brazier blocker distance; a = edge flags (1 sun, 2 brazier) + 4 x sun blocker distance in 1/8 m
  o=vec4(cen.x<0.?sum/n:cen,1.+(dmin.y<1e8?clamp(dmin.y,.125,30.):0.),
   (d.x>0.?1.:0.)+(d.y>0.?2.:0.)+4.*(dmin.x<1e8?clamp(floor(dmin.x*8.+.5),1.,300.):0.));}`;
-const pv=prog(VOL,'Volume'),VX=120,VY=52,VZ=84,vFb=gl.createFramebuffer(),vTex=[];let vLayer=0,vCur=0,vKey='',everBaked=false;
+const pv=prog(VOL,'Volume'),VX=120,VY=52,VZ=84,vFb=gl.createFramebuffer(),vTex=[],vG=[],vGB=[];let vLayer=0,vCur=0,vKey='',everBaked=false;
 for(let i=0;i<2;i++){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_3D,t);
  gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA16F,VX,VY,VZ,0,gl.RGBA,gl.HALF_FLOAT,null);
- gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);vTex.push(t);}
+ gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);vTex.push(t);
+ const g=gl.createTexture();gl.bindTexture(gl.TEXTURE_3D,g);gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA16F,VX,VY,VZ,0,gl.RGBA,gl.HALF_FLOAT,null);
+ gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);vG.push(g);
+ const h=gl.createTexture();gl.bindTexture(gl.TEXTURE_3D,h);gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA16F,VX,VY,VZ,0,gl.RGBA,gl.HALF_FLOAT,null);
+ gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);vGB.push(h);}
 const pfi=prog(FINE,'Adaptive mask'),fTex=[],fFb=gl.createFramebuffer(),FINE_N=64;let fineK=0,fineL=0,fKey='',learnedOnce=false;
 const fineOK=gl.getParameter(gl.MAX_DRAW_BUFFERS)>=6;   // otherwise the coarse probes are used everywhere
 for(let i=0;i<6;i++){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_3D,t);gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA16F,VX,VY,VZ,0,gl.RGBA,gl.HALF_FLOAT,null);
@@ -542,7 +598,7 @@ function objBound(){if(!objs.length)return[0,-99,0,0];let lo=[1e9,1e9,1e9],hi=[-
  const c=lo.map((v,a)=>(v+hi[a])/2);return[...c,Math.hypot(hi[0]-c[0],hi[1]-c[1],hi[2]-c[2])+.01];}
 const el=id=>document.getElementById(id);['sun','az'].forEach(i=>el(i).oninput=()=>{frame=0;bakeN=0;vLayer=0;fineK=0;fineL=0;lastIn=performance.now();});   // relearn in the background, image stays Fake RTX
 el('vc').oninput=()=>{frame=0;bakeN=0;vLayer=0;fineK=0;fineL=0;vKey='';fKey='';learnedOnce=false;};['wet','bn'].forEach(i=>el(i).oninput=()=>{frame=0;lastIn=performance.now();});
-['cmp','dbg','aa','aad'].forEach(i=>el(i).oninput=()=>{frame=0;});
+['cmp','dbg','aa','aad','pd'].forEach(i=>el(i).oninput=()=>{frame=0;});
 let P0=null,lost=false,lastT=0,ftAvg=16,budget=1,shown=0,lastMode='';const U=n=>UL(P0,n);
 cv.addEventListener('webglcontextlost',e=>{e.preventDefault();lost=true;el('load').style.display='flex';el('lt').textContent='⚠ أعاد التعريف تشغيل كرت الشاشة — إعادة التحميل…';});
 cv.addEventListener('webglcontextrestored',()=>location.reload());
@@ -552,6 +608,8 @@ function drawPT(P,x0,x1,cache,cam,r,u,f,sun,OP,OS,mv){
  bindC(P);
  gl.uniform1f(U('uCache'),cache);gl.uniform1f(U('uBaked'),P===pf?1:0);
  gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);
+ gl.activeTexture(gl.TEXTURE13);gl.bindTexture(gl.TEXTURE_3D,vG[vCur]);gl.uniform1i(U('uVG'),13);
+ gl.activeTexture(gl.TEXTURE14);gl.bindTexture(gl.TEXTURE_3D,vGB[vCur]);gl.uniform1i(U('uVGB'),14);gl.uniform1f(U('uPred'),el('pd').checked?1:0);
  if(P===pf){for(let k=0;k<6;k++){gl.activeTexture(gl.TEXTURE7+k);gl.bindTexture(gl.TEXTURE_3D,fTex[k]);gl.uniform1i(U('uF'+k),7+k);}gl.uniform1f(U('uFOk'),fKey===sun.join()?1:0);}
 gl.uniform1f(U('uVOk'),vKey===sun.join()?1:0);
  gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform4fv(U('uOB'),objBound());gl.uniform1i(U('uON'),objs.length);
@@ -584,7 +642,7 @@ function loop(t){requestAnimationFrame(loop);
  if(useC&&learnNow&&shown>3&&ready(pb)&&ready(pv)&&ready(pfi)){
   // 1) sun / brazier visibility volume
   if(vLayer<VZ){gl.useProgram(pv);gl.bindFramebuffer(gl.FRAMEBUFFER,vFb);gl.viewport(0,0,VX,VY);gl.uniform3fv(UL(pv,'uSun'),sun);
-   for(let k=0;k<budget&&vLayer<VZ;k++,vLayer++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,vTex[1-vCur],0,vLayer);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+   for(let k=0;k<budget&&vLayer<VZ;k++,vLayer++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,vTex[1-vCur],0,vLayer);gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,vG[1-vCur],0,vLayer);gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT2,vGB[1-vCur],0,vLayer);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1,gl.COLOR_ATTACHMENT2]);
     gl.uniform1i(UL(pv,'uLayer'),vLayer);gl.drawArrays(gl.TRIANGLES,0,3);}
    if(vLayer>=VZ){vCur=1-vCur;vKey=sKey;frame=0;}}
   // 2) coarse probes + HDR capture. Relearning (sun moved) blends in from the old light instead of restarting.
