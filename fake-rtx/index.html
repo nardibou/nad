@@ -12,6 +12,13 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:var(--acc)}
 #st{margin-top:8px;font-size:12px;opacity:.8;text-align:right}
 .tag{position:fixed;bottom:14px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:none}
+#pal{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px;align-items:center;user-select:none}
+#pal .it{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;padding:6px 8px;border-radius:8px;cursor:grab;border:1px solid transparent}
+#pal .it:hover{border-color:var(--acc);background:rgba(224,164,74,.12)}
+#pal .ic{width:26px;height:26px;border-radius:50%}#pal .bx{border-radius:4px}
+#pal button{background:none;border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:6px 8px;font:inherit;font-size:11px;cursor:pointer}
+#hint{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 82px);font-size:12px;opacity:.75;background:var(--panel);padding:3px 10px;border-radius:6px;white-space:nowrap;pointer-events:none}
+.tag{bottom:auto!important;top:12px}
 #sd{position:fixed;top:0;bottom:0;left:50%;width:1px;background:var(--acc);opacity:.7;display:none;pointer-events:none}
 </style></head><body>
 <canvas id="c"></canvas>
@@ -23,12 +30,19 @@ label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:v
 <label>عدد الارتدادات</label><input id="bn" type="range" min="1" max="6" step="1" value="4">
 <label><input id="vc" type="checkbox" checked> الماسك الحجمي 3D (ذاكرة الضوء)</label>
 <label><input id="dn" type="checkbox" checked> إزالة الضوضاء (Denoiser)</label>
-<label><input id="ob" type="checkbox" checked> جسم جديد غير مخبوز</label>
-<label>موضع الجسم</label><input id="ox" type="range" min="-4.5" max="5" step="0.01" value="1.6">
-<label><input id="oa" type="checkbox"> تحريك الجسم تلقائياً</label>
 <label><input id="cmp" type="checkbox"> مقارنة: RT حقيقي | Fake RTX</label>
 <label><input id="dbg" type="checkbox"> إظهار مناطق التصحيح (أشعة حقيقية)</label>
 <div id="st"></div></div>
+<div id="pal">
+ <div class="it" draggable="true" data-k="red"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#ff9a8a,#b3170e 60%,#4a0602)"></div>كرة حمراء</div>
+ <div class="it" draggable="true" data-k="white"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#fff,#cfc8bd 60%,#6d675e)"></div>كرة بيضاء</div>
+ <div class="it" draggable="true" data-k="chrome"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#fff,#9aa7b5 45%,#2a3038)"></div>كرة مرآة</div>
+ <div class="it" draggable="true" data-k="gold"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#fff3c0,#e0a83a 50%,#6a4308)"></div>ذهب</div>
+ <div class="it" draggable="true" data-k="box"><div class="ic bx" style="background:linear-gradient(135deg,#f2ede6,#a9a196)"></div>مكعب</div>
+ <div class="it" draggable="true" data-k="pillar"><div class="ic bx" style="width:14px;background:linear-gradient(135deg,#f2ede6,#a9a196)"></div>عمود</div>
+ <button id="clr">مسح الكل</button>
+</div>
+<div id="hint">اسحب أي جسم إلى أي سطح: أرض، جدار، مذبح، عمود · اسحبه لتحريكه · العجلة فوقه = الحجم · نقرتان = حذف</div>
 <script>
 const cv=document.getElementById('c'),gl=cv.getContext('webgl2',{antialias:false});
 if(!gl||!gl.getExtension('EXT_color_buffer_float')){document.getElementById('st').textContent='WebGL2 float غير مدعوم';throw 0}
@@ -36,13 +50,18 @@ const VS=`#version 300 es
 in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
 const PT=`#version 300 es
 precision highp float;
-uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2,uPrevEnv,uEnv;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uObj;uniform int uLayer;uniform float uSplit,uDbg,uVOk,uJit;
+uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2,uPrevEnv,uEnv;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8];uniform int uON;uniform int uLayer;uniform float uSplit,uDbg,uVOk,uJit;
 layout(location=0) out vec4 o;layout(location=1) out vec4 o1;
 const float PI=3.14159265;
 uint s;float rnd(){s=s*747796405u+2891336453u;uint w=((s>>((s>>28u)+4u))^s)*277803737u;return float((w>>22u)^w)/4294967296.;}
 float box(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.);}
 float cylZ(vec3 p,float r,float h){vec2 d=abs(vec2(length(p.xy),p.z))-vec2(r,h);return min(max(d.x,d.y),0.)+length(max(d,0.));}
 vec2 U(vec2 a,vec2 b){return a.x<b.x?a:b;}
+// dynamic objects: xyz=centre, w=kind (0 sphere, 1 rounded box) | size xyz, w=material. Bake passes keep uON=0.
+vec2 dmap(vec3 p){vec2 r=vec2(1e9,0);
+ for(int i=0;i<8;i++){if(i>=uON)break;vec3 q=p-uOP[i].xyz;
+  float d=uOP[i].w<.5?length(q)-uOS[i].x:box(q,uOS[i].xyz-.04)-.04;r=U(r,vec2(d,uOS[i].w));}
+ return r;}
 vec2 map(vec3 p){
  vec2 r=vec2(p.y,1.);                                     // floor
  float w=box(p-vec3(0,3,-4),vec3(7,3,.35));               // back wall with 3 arches
@@ -63,7 +82,7 @@ vec2 map(vec3 p){
  r=U(r,vec2(box(p-vec3(0,.3,-1.2),vec3(.45,.3,.45))-.03,5.));   // altar
  r=U(r,vec2(length(p-vec3(0,.95,-1.2))-.32,3.));               // gold relic
  r=U(r,vec2(length(p-vec3(3.2,2.45,-1.))-.22,4.));             // brazier flame
- if(uObj.w>0.)r=U(r,vec2(length(p-uObj.xyz)-uObj.w,6.));      // new object, never baked
+ if(uON>0)r=U(r,dmap(p));
  return r;}
 vec2 march(vec3 ro,vec3 rd){float t=.002;for(int i=0;i<180;i++){vec2 h=map(ro+rd*t);if(h.x<.0006*t)return vec2(t,h.y);t+=h.x;if(t>60.)break;}return vec2(-1);}
 vec3 nrm(vec3 p){vec2 e=vec2(.0008,0);return normalize(vec3(map(p+e.xyy).x-map(p-e.xyy).x,map(p+e.yxy).x-map(p-e.yxy).x,map(p+e.yyx).x-map(p-e.yyx).x));}
@@ -76,7 +95,10 @@ M mat(float id,vec3 p){
   return M(mix(vec3(.55,.52,.46),vec3(.5,.24,.15)*(.75+.4*v),mort),.85,0.,vec3(0));}
  if(id<3.5)return M(vec3(1.,.78,.34),.18,1.,vec3(0));
  if(id<4.5)return M(vec3(0),1.,0.,vec3(28,11,3));
- if(id>5.5)return M(vec3(.62,.07,.05),.22,0.,vec3(0));
+ if(id>8.5)return M(vec3(.93,.91,.88),.6,0.,vec3(0));     // stone white box
+ if(id>7.5)return M(vec3(.95,.96,.97),.04,1.,vec3(0));    // chrome
+ if(id>6.5)return M(vec3(.9,.88,.84),.35,0.,vec3(0));     // white plastic
+ if(id>5.5)return M(vec3(.62,.07,.05),.22,0.,vec3(0));    // red lacquer
  return M(vec3(.5,.47,.42),.7,0.,vec3(0));}
 vec3 sky(vec3 d){return mix(vec3(.55,.62,.7),vec3(.18,.34,.62),clamp(d.y,0.,1.))*1.3;}
 vec3 F_s(vec3 f0,float c){return f0+(1.-f0)*pow(clamp(1.-c,0.,1.),5.);}   // pow of a tiny negative is NaN on D3D
@@ -91,24 +113,29 @@ vec3 brdf(M m,vec3 n,vec3 v,vec3 l){
 mat3 onb(vec3 n){vec3 t=normalize(cross(abs(n.y)<.99?vec3(0,1,0):vec3(1,0,0),n));return mat3(t,cross(n,t),n);}
 // ===== 3D VOLUME RADIANCE MASK: world-space probe grid, each probe stores L1 spherical harmonics (value + directional gradient)
 const int GX=40,GY=12,GZ=28;const float GS=.5;const vec3 GO=vec3(-9.75,.25,-6.75);
+// x = irradiance confidence (valid trilinear weight), never 0 just because the normal faces down
 vec4 cacheEW(vec3 p,vec3 n,float off){
- vec3 g=(p+n*off-GO)/GS,b=floor(g),f=g-b,sum=vec3(0);float ws=0.;
- for(int i=0;i<8;i++){ivec3 o=ivec3(i&1,(i>>1)&1,(i>>2)&1);ivec3 q=ivec3(b)+o;if(any(lessThan(q,ivec3(0)))||any(greaterThan(q,ivec3(GX-1,GY-1,GZ-1))))continue;   // no edge-clamping: that leaks wrong light
+ // clamp the lookup into the grid: below the floor or past the border reads the nearest layer (the grid now
+ // wraps the whole ruin, so clamping cannot cross a wall)
+ vec3 g=clamp((p+n*off-GO)/GS,vec3(0),vec3(GX-1,GY-1,GZ-1)-.001),b=floor(g),f=g-b,sum=vec3(0);float ws=0.,wv=0.;
+ for(int i=0;i<8;i++){ivec3 o=ivec3(i&1,(i>>1)&1,(i>>2)&1);ivec3 q=ivec3(b)+o;
   vec3 t=mix(1.-f,f,vec3(o));float w=t.x*t.y*t.z;
-  vec3 dv=normalize(GO+vec3(q)*GS-p+1e-4);float c=(dot(dv,n)+1.)*.5;w*=c*c+.05;     // back-face weight vs light leaks
   ivec2 tc=ivec2(q.x+q.z*GX,q.y);vec4 c0=texelFetch(uC0,tc,0),c1=texelFetch(uC1,tc,0),c2=texelFetch(uC2,tc,0);
   if(dot(c0.rgb,vec3(1))<1e-5)continue;                                             // probe buried in a wall
+  wv+=w;
+  vec3 dv=normalize(GO+vec3(q)*GS-p+1e-4);float c=(dot(dv,n)+1.)*.5;w*=c*c+.05;     // back-face weight vs light leaks
   // irradiance from SH (Ramamoorthi-Hanrahan): E(n)=π·Y00·L00 + (2π/3)·Y1·(L·n)
   vec3 e=3.14159*.282095*c0.rgb+2.094395*.488603*(c1.rgb*n.y+c2.rgb*n.z+vec3(c0.a,c1.a,c2.a)*n.x);
   sum+=max(e,0.)*w;ws+=w;}
- return ws>0.?vec4(sum/ws,ws):vec4(0);}
-// no valid probe nearby (contact gaps, thin spaces): look further out instead of returning black
-// guaranteed fallback where no probe exists: sky + lit-ground irradiance with SDF ambient occlusion (deterministic)
-vec3 ambE(vec3 p,vec3 n){float occ=0.,sc=1.;for(int i=0;i<5;i++){float h=.02+.15*float(i);occ+=(h-map(p+n*h).x)*sc;sc*=.85;}
- vec3 up=sky(vec3(0,1,0)),gr=.4*(vec3(7.5,6.6,5.2)*max(uSun.y,0.)+PI*up)/PI;
- return PI*(up*(.5+.5*n.y)+gr*(.5-.5*n.y))*clamp(1.-1.5*occ,0.,1.);}
-vec3 cacheE(vec3 p,vec3 n){vec4 r=cacheEW(p,n,.25);if(r.w<.12)r=cacheEW(p,n,.6);if(r.w<.12)r=cacheEW(p,n,1.1);
- return r.w>=.12?r.rgb:mix(ambE(p,n),r.rgb,smoothstep(.02,.12,r.w));}
+ return ws>0.?vec4(sum/ws,wv):vec4(0);}
+// short-range SDF occlusion: contact darkening the .5 m probe grid cannot resolve. Normalised, never fully black.
+float aoS(vec3 p,vec3 n){float o=0.,tot=0.;for(int i=1;i<=5;i++){float h=.06*float(i);o+=(h-clamp(map(p+n*h).x,0.,h))/h;tot+=1.;}
+ return 1.-.75*o/tot;}
+// guaranteed fallback where no probe exists: sky above + lit ground below
+vec3 ambE(vec3 n){vec3 up=sky(vec3(0,1,0)),gr=.35*(vec3(7.5,6.6,5.2)*max(uSun.y,0.)+PI*up)/PI;
+ return PI*(up*(.5+.5*n.y)+gr*(.5-.5*n.y));}
+vec3 cacheE(vec3 p,vec3 n){vec4 r=cacheEW(p,n,.25);if(r.w<.3){vec4 r2=cacheEW(p,n,.6);if(r2.w>r.w)r=r2;}
+ return mix(ambE(n),r.rgb,smoothstep(.05,.3,r.w));}
 // ===== FAKE RTX: the learned volume classifies every point as lit / shadowed / unsure. Unsure points (edges, penumbrae,
 // outside the volume, stale volume) get an exact deterministic cone-traced soft shadow: no random rays, so no noise.
 const vec3 SUNC=vec3(7.5,6.6,5.2),BZ=vec3(3.2,2.45,-1.),BL=vec3(28,11,3);const float SUNW=.022;
@@ -118,37 +145,50 @@ float pen(float x){x=clamp(x,-1.,1.);return .25*(1.+x)*(1.+x)*(2.-x);}
 float coneSh(vec3 ro,vec3 rd,float w,float tmax){float res=1.,t=.01;
  for(int i=0;i<128;i++){float h=map(ro+rd*t).x;res=min(res,h/(w*t));t+=clamp(h,.004,.4);if(res<-1.||t>tmax)break;}
  return pen(res);}
-// the never-baked sphere: same penumbra model, analytic
-float objSh(vec3 ro,vec3 rd,float w,float tmax){if(uObj.w<=0.)return 1.;vec3 oc=ro-uObj.xyz;float b=dot(oc,rd);
- if(b>0.||-b>tmax)return 1.;return pen((sqrt(max(dot(oc,oc)-b*b,0.))-uObj.w)/(-w*b));}
-float objOcc(vec3 p,vec3 n){if(uObj.w<=0.)return 1.;vec3 d=uObj.xyz-p;float l=length(d);if(l<uObj.w*1.01)return 1.;
- return 1.-max(dot(n,d/l),0.)*uObj.w*uObj.w/(l*l);}
-// xy = sun / brazier visibility, z = 1 when the volume is certain
-vec3 vvis(vec3 p,vec3 n){
- if(uVOk<.5)return vec3(0);
- vec3 g=(p+n*.06-VO)/VS,b=floor(g),f=g-b;
- if(any(lessThan(g,vec3(0)))||any(greaterThan(g,vec3(VN-1))))return vec3(0);
- vec2 s=vec2(0),lo=vec2(1),hi=vec2(0);float ws=0.,sp=0.;
+// dynamic objects: the light ray is cone-traced against their own SDF only, and only if its cone can touch one
+float dynSh(vec3 ro,vec3 rd,float w,float tmax){bool near=false;
+ for(int i=0;i<8;i++){if(i>=uON)break;vec3 oc=uOP[i].xyz-ro;float br=uOP[i].w<.5?uOS[i].x:length(uOS[i].xyz),t=clamp(dot(oc,rd),0.,tmax);
+  if(length(oc-rd*t)<br+w*t+.02)near=true;}
+ if(!near)return 1.;
+ float res=1.,t=.01;for(int i=0;i<64;i++){float h=dmap(ro+rd*t).x;res=min(res,h/(w*t));t+=clamp(h,.005,.5);if(res<-1.||t>tmax)break;}
+ return pen(res);}
+// dynamic contact occlusion (AO from the objects onto everything, and onto each other)
+float dynOcc(vec3 p,vec3 n){bool near=false;
+ for(int i=0;i<8;i++){if(i>=uON)break;float br=uOP[i].w<.5?uOS[i].x:length(uOS[i].xyz);if(length(uOP[i].xyz-p)<br*2.5+.3)near=true;}
+ if(!near)return 1.;
+ float o=0.;for(int i=1;i<=6;i++){float h=.08*float(i)*float(i)*.5;o+=(h-clamp(dmap(p+n*h).x,0.,h))/h/float(i);}
+ return clamp(1.-.55*o,.15,1.);}
+// xy = sun / brazier visibility, zw = 1 where that light must be traced exactly (edge, penumbra, no data)
+vec4 vvis(vec3 p,vec3 n){
+ if(uVOk<.5)return vec4(0,0,1,1);
+ vec3 g=(p+n*.06-VO)/VS;
+ if(any(lessThan(g,vec3(-.5)))||any(greaterThan(g,vec3(VN)-.5)))return vec4(0,0,1,1);
+ g=clamp(g,vec3(0),vec3(VN-1)-.001);   // floor points sit half a voxel below the first layer
+ vec3 b=floor(g),f=g-b;vec2 s=vec2(0),lo=vec2(1),hi=vec2(0),ed=vec2(0);float ws=0.;
  for(int i=0;i<8;i++){ivec3 o=ivec3(i&1,(i>>1)&1,(i>>2)&1),q=ivec3(b)+o;
   vec4 c=texelFetch(uV,q,0);if(c.b<.5||dot(VO+vec3(q)*VS-p,n)<-.03)continue;   // voxels inside walls or behind the surface: no leaks
-  vec3 t=mix(1.-f,f,vec3(o));float w=t.x*t.y*t.z+1e-4;s+=c.rg*w;ws+=w;lo=min(lo,c.rg);hi=max(hi,c.rg);sp=max(sp,c.a);}
- if(ws<.12)return vec3(0);
- vec2 dg=hi-lo;return vec3(s/ws,max(max(dg.x,dg.y),sp)<.02?1.:0.);}
+  vec3 t=mix(1.-f,f,vec3(o));float w=t.x*t.y*t.z+1e-3;s+=c.rg*w;ws+=w;lo=min(lo,c.rg);hi=max(hi,c.rg);
+  ed=max(ed,vec2(mod(c.a,2.),step(1.5,c.a)));}
+ if(ws<.01)return vec4(0,0,1,1);
+ vec2 dg=hi-lo;return vec4(s/ws,step(.02,max(dg.x,ed.x)),step(.02,max(dg.y,ed.y)));}
 vec3 fakeShade(vec3 p,vec3 n,vec3 v,M m,inout float tr){
- vec3 po=p+n*.004,r=vec3(0),V=vvis(p,n);bool ex=V.z<.5;if(ex)tr=1.;
- if(dot(n,uSun)>0.)r+=brdf(m,n,v,uSun)*SUNC*(ex?coneSh(po,uSun,SUNW,40.):V.x*objSh(po,uSun,SUNW,1e9));
+ vec3 po=p+n*.004,r=vec3(0);vec4 V=vvis(p,n);
+ if(dot(n,uSun)>0.){bool ex=V.z>.5;if(ex)tr=1.;r+=brdf(m,n,v,uSun)*SUNC*(ex?coneSh(po,uSun,SUNW,40.):V.x>0.?V.x*dynSh(po,uSun,SUNW,40.):0.);}
  vec3 lc=BZ-po;float ld=length(lc);vec3 ldir=lc/ld;float lw=.22/ld,sa=2.*PI*(1.-sqrt(max(0.,1.-.0484/(ld*ld))));
- if(dot(n,ldir)>0.)r+=brdf(m,n,v,ldir)*BL*sa*(ex?coneSh(po,ldir,lw,ld-.3):V.y*objSh(po,ldir,lw,ld));
+ // the brazier is only traced exactly where its light is strong enough for an edge to be visible
+ if(dot(n,ldir)>0.){bool ex=V.w>.5&&sa*28.>.12;if(ex)tr=1.;r+=brdf(m,n,v,ldir)*BL*sa*(ex?coneSh(po,ldir,lw,ld-.3):V.y>0.?V.y*dynSh(po,ldir,lw,ld-.3):0.);}
  vec3 fc=mix(vec3(.04),m.a,m.m);
- return r+(1.-F_s(fc,max(dot(n,v),0.)))*(1.-m.m)*m.a/PI*cacheE(p,n)*objOcc(p,n);}
+ return r+(1.-F_s(fc,max(dot(n,v),0.)))*(1.-m.m)*m.a/PI*cacheE(p,n)*aoS(p,n)*dynOcc(p,n);}
 vec3 fakeRTX(vec3 p,vec3 n,vec3 v,vec3 rd,M m,inout float tr){
  vec3 col=fakeShade(p,n,v,m,tr),po=p+n*.004,f0=mix(vec3(.04),m.a,m.m),R=reflect(rd,n),Fr=F_s(f0,max(dot(n,v),1e-4));float dum=0.;
  if(m.m>.5){vec3 L=textureLod(uEnv,vec2(atan(R.x,-R.z)/(2.*PI)+.5,1.-acos(clamp(R.y,-1.,1.))/PI),m.r*8.).rgb;
-  // the HDR capture never saw the new object: intersect it analytically and shade it from the volume
-  if(uObj.w>0.){vec3 oc=po-uObj.xyz;float b=dot(oc,R),h=b*b-dot(oc,oc)+uObj.w*uObj.w;
-   if(h>0.&&-b-sqrt(h)>0.){vec3 q=po+R*(-b-sqrt(h));L=fakeShade(q,normalize(q-uObj.xyz),-R,mat(6.,q),dum);}}
+  // the HDR capture never saw the dynamic objects: trace them (their SDF only) and shade the hit from the volume
+  if(uON>0){float t=.02;for(int i=0;i<64;i++){vec2 d=dmap(po+R*t);if(d.x<.001){vec3 q=po+R*t;vec2 e=vec2(.001,0);
+    vec3 nq=normalize(vec3(dmap(q+e.xyy).x-dmap(q-e.xyy).x,dmap(q+e.yxy).x-dmap(q-e.yxy).x,dmap(q+e.yyx).x-dmap(q-e.yyx).x));
+    M mq=mat(d.y,q);L=fakeShade(q,nq,-R,mq,dum);if(mq.m>.5)L+=F_s(mq.a,max(dot(nq,-R),0.))*sky(reflect(R,nq));break;}
+   t+=d.x;if(t>25.)break;}}
   return col+Fr*L;}
- if(m.r>.4)return col+Fr*cacheE(p,R)/PI*objOcc(p,n);
+ if(m.r>.4)return col+Fr*cacheE(p,R)/PI*aoS(p,n)*dynOcc(p,n);
  // glossy: one deterministic mirror ray, faded toward blurred volume irradiance with roughness
  vec2 h=march(po,R);vec3 L=sky(R);
  if(h.x>0.){vec3 p2=po+R*h.x,n2=nrm(p2);M m2=mat(h.y,p2);L=m2.e.x>0.?vec3(0):fakeShade(p2,n2,-R,m2,dum);}   // emitters come from the direct term
@@ -180,7 +220,7 @@ void main(){
   {vec3 lc0=vec3(3.2,2.45,-1.)-po;float ld=length(lc0),ctm=sqrt(max(0.,1.-.0484/(ld*ld)));
    float cz=1.-rnd()*(1.-ctm),sz=sqrt(1.-cz*cz),ph=2.*PI*rnd();vec3 ldir=onb(lc0/ld)*vec3(cos(ph)*sz,sin(ph)*sz,cz);
    vec2 lh=march(po,ldir);if(lh.y>3.5&&lh.y<4.5)acc+=thr*brdf(m,n,v,ldir)*vec3(28,11,3)*2.*PI*(1.-ctm);}
-  if(cacheL>.5){vec3 fc=mix(vec3(.04),m.a,m.m);acc+=thr*(1.-F_s(fc,max(dot(n,v),0.)))*(1.-m.m)*m.a/PI*cacheE(p,n);}
+  if(cacheL>.5){vec3 fc=mix(vec3(.04),m.a,m.m);acc+=thr*(1.-F_s(fc,max(dot(n,v),0.)))*(1.-m.m)*m.a/PI*cacheE(p,n)*aoS(p,n);}
   // sample next direction: GGX specular lobe vs cosine diffuse
   vec3 f0=mix(vec3(.04),m.a,m.m);float pS=clamp(dot(F_s(f0,max(dot(n,v),0.)),vec3(.333))+m.m,.1,.95);
   mat3 B=onb(n);float u1=rnd(),u2=rnd();
@@ -269,7 +309,7 @@ const VOL=PT.split('void main(){')[0]+`void main(){
    vec2 lh=march(q,onb(lc/ld)*vec3(cos(ph)*sz,sin(ph)*sz,cz));if(lh.y>3.5&&lh.y<4.5)bv+=.25;}
   vec2 v=vec2(sv,bv);sum+=v;lo=min(lo,v);hi=max(hi,v);n+=1.;}
  if(n<1.){o=vec4(0);return;}
- vec2 d=hi-lo;o=vec4(sum/n,1,max(d.x,d.y));}`;
+ vec2 d=hi-lo;o=vec4(sum/n,1,(d.x>0.?1.:0.)+(d.y>0.?2.:0.));}`;
 const pv=prog(VOL),VX=120,VY=52,VZ=84,vFb=gl.createFramebuffer(),vTex=[];let vLayer=0,vCur=0,vKey='',everBaked=false;
 for(let i=0;i<2;i++){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_3D,t);
  gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA16F,VX,VY,VZ,0,gl.RGBA,gl.HALF_FLOAT,null);
@@ -292,13 +332,66 @@ function resize(){const k=Math.min(devicePixelRatio,1);W=cv.width=Math.floor(inn
  tex=[];aux=[];fb=[];for(let i=0;i<2;i++){const[t,f]=rt(),[a]=rt();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,a,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);tex.push(t);aux.push(a);fb.push(f);}frame=0;}
 addEventListener('resize',resize);resize();
 let yaw=.35,pit=.18,dist=9,drag=null;
-cv.addEventListener('pointerdown',e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);});
-cv.addEventListener('pointermove',e=>{if(!drag)return;yaw-=(e.clientX-drag[0])*.005;pit=Math.max(-.1,Math.min(1.2,pit+(e.clientY-drag[1])*.004));drag=[e.clientX,e.clientY];});
-cv.addEventListener('pointerup',()=>drag=null);
-cv.addEventListener('wheel',e=>{dist=Math.max(3,Math.min(16,dist+e.deltaY*.005));},{passive:true});
+// ===== MAGIC DRAG & DROP: CPU copy of the static SDF so objects snap onto any surface (floor, wall, altar, beam, stairs)
+const KINDS={red:{k:0,s:[.5,.5,.5],m:6},white:{k:0,s:[.35,.35,.35],m:7},chrome:{k:0,s:[.4,.4,.4],m:8},gold:{k:0,s:[.3,.3,.3],m:3},
+ box:{k:1,s:[.4,.4,.4],m:9},pillar:{k:1,s:[.22,.8,.22],m:9}};
+let objs=[{k:0,p:[1.6,.5,.6],c:[1.6,0,.6],n:[0,1,0],s:[.5,.5,.5],m:6},{k:1,p:[-.9,.4,-2.3],c:[-.9,0,-2.3],n:[0,1,0],s:[.4,.4,.4],m:9}],objVer=1;
+const V3={a:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],s:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],m:(a,k)=>[a[0]*k,a[1]*k,a[2]*k],l:a=>Math.hypot(a[0],a[1],a[2])};
+const jbox=(p,b)=>{const q=[Math.abs(p[0])-b[0],Math.abs(p[1])-b[1],Math.abs(p[2])-b[2]];return Math.hypot(Math.max(q[0],0),Math.max(q[1],0),Math.max(q[2],0))+Math.min(Math.max(q[0],q[1],q[2]),0);};
+const jcylZ=(p,r,h)=>{const d=[Math.abs(Math.hypot(p[0],p[1]))-r,Math.abs(p[2])-h];return Math.min(Math.max(d[0],d[1]),0)+Math.hypot(Math.max(d[0],0),Math.max(d[1],0));};
+function jstatic(p){const[x,y,z]=p;let d=y;
+ let w=jbox([x,y-3,z+4],[7,3,.35]);const qx=x-Math.max(-1,Math.min(1,Math.floor(x/3+.5)))*3;
+ w=Math.max(w,-Math.min(jbox([qx,y-1.2,z+4],[.95,1.2,.6]),jcylZ([qx,y-2.4,z+4],.95,.6)));
+ w=Math.min(w,jbox([Math.abs(x)-7,y-3,z],[.35,3,4.3]));w=Math.max(w,(y-5.2+.6*Math.sin(x*1.7)+.4*Math.sin(z*2.3))/1.7);
+ w=Math.min(w,jbox([x-1.6,y-4.6,z+1.5],[4,.22,.25]));d=Math.min(d,w);
+ for(let i=0;i<6;i++)d=Math.min(d,jbox([x+5.4,y-.2-i*.4,z+2.6-i*.5],[1.1,.2+i*.2,.25+i*.25]));
+ d=Math.min(d,jbox([x-3.2,y-1.1,z+1],[.35,1.1,.35])-.03,jbox([x+2.6,y-.7,z-.4],[.35,.7,.35])-.03);
+ d=Math.min(d,V3.l([x+1.6,y-.25,z-1.4])-.35,V3.l([x+1.1,y-.18,z-1.9])-.22,jbox([x-1.4,y-.15,z-1.8],[.4,.15,.25])-.04,V3.l([x-.9,y-.2,z-2.4])-.2);
+ d=Math.min(d,jbox([x,y-.3,z+1.2],[.45,.3,.45])-.03,V3.l([x,y-.95,z+1.2])-.32,V3.l([x-3.2,y-2.45,z+1])-.22);return d;}
+const jobj=(o,p)=>{const q=V3.s(p,o.p);return o.k===0?V3.l(q)-o.s[0]:jbox(q,o.s.map(v=>v-.04))-.04;};
+function jmap(p,skip){let d=jstatic(p),id=-1;objs.forEach((o,i)=>{if(i===skip)return;const e=jobj(o,p);if(e<d){d=e;id=i;}});return[d,id];}
+function jray(ro,rd,skip){let t=.01;for(let i=0;i<220;i++){const p=V3.a(ro,V3.m(rd,t)),[d,id]=jmap(p,skip);if(d<.0008*t+.0005)return{p,id,t};t+=d;if(t>60)break;}return null;}
+function jnrm(p,skip){const e=.002,f=(x,y,z)=>jmap([p[0]+x,p[1]+y,p[2]+z],skip)[0];
+ const n=[f(e,0,0)-f(-e,0,0),f(0,e,0)-f(0,-e,0),f(0,0,e)-f(0,0,-e)],l=V3.l(n);return V3.m(n,1/l);}
+let CAM=null;
+function camRay(cx,cy){const rc=cv.getBoundingClientRect(),px=(cx-rc.left)*W/rc.width,py=(cy-rc.top)*H/rc.height;
+ const ux=(px-.5*W)/H,uy=((H-py)-.5*H)/H,d=V3.a(V3.a(V3.m(CAM.r,ux),V3.m(CAM.u,uy)),V3.m(CAM.f,1.6));return[CAM.cam,V3.m(d,1/V3.l(d))];}
+// snap: put the object on the hit surface along its normal (sphere: radius, box: support extent along the normal)
+function place(o){const n=o.n,ext=o.k===0?o.s[0]:Math.abs(n[0])*o.s[0]+Math.abs(n[1])*o.s[1]+Math.abs(n[2])*o.s[2];
+ o.p=V3.a(o.c,V3.m(n,ext+.003));objVer++;}
+function snap(i,cx,cy){const[ro,rd]=camRay(cx,cy),h=jray(ro,rd,i);if(!h)return false;const o=objs[i];
+ o.c=h.p;o.n=jnrm(h.p,i);place(o);return true;}
+function pickObj(cx,cy){const[ro,rd]=camRay(cx,cy),h=jray(ro,rd,-1);return h?h.id:-1;}
+let dragObj=-1,downAt=null;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);downAt=[e.clientX,e.clientY];
+ const i=CAM?pickObj(e.clientX,e.clientY):-1;if(i>=0){dragObj=i;cv.style.cursor='grabbing';}else drag=[e.clientX,e.clientY];});
+cv.addEventListener('pointermove',e=>{
+ if(dragObj>=0){snap(dragObj,e.clientX,e.clientY);return;}
+ if(!drag){if(CAM)cv.style.cursor=pickObj(e.clientX,e.clientY)>=0?'grab':'default';return;}
+ yaw-=(e.clientX-drag[0])*.005;pit=Math.max(-.1,Math.min(1.2,pit+(e.clientY-drag[1])*.004));drag=[e.clientX,e.clientY];});
+cv.addEventListener('pointerup',()=>{drag=null;dragObj=-1;cv.style.cursor='default';});
+cv.addEventListener('dblclick',e=>{const i=pickObj(e.clientX,e.clientY);if(i>=0){objs.splice(i,1);objVer++;}});
+cv.addEventListener('wheel',e=>{const i=CAM?pickObj(e.clientX,e.clientY):-1;
+ if(i>=0){e.preventDefault();const o=objs[i],k=Math.exp(-e.deltaY*.0012),m=Math.max(...o.s)*k;if(m<.12||m>1.6)return;
+  o.s=o.s.map(v=>v*k);place(o);return;}   // grows from its contact point, stays on the surface
+ dist=Math.max(3,Math.min(16,dist+e.deltaY*.005));},{passive:false});
+// palette: HTML5 drag & drop with live preview, or tap to drop at the centre of the view
+let ghost=-1,ghostKind=null;
+const addObj=kind=>{if(objs.length>=8)objs.shift();const K=KINDS[kind];objs.push({k:K.k,s:[...K.s],m:K.m,p:[0,-50,0]});objVer++;return objs.length-1;};
+document.querySelectorAll('#pal .it').forEach(it=>{
+ it.addEventListener('dragstart',e=>{ghostKind=it.dataset.k;e.dataTransfer.setData('text/plain',ghostKind);e.dataTransfer.effectAllowed='copy';});
+ it.addEventListener('dragend',()=>{if(ghost>=0&&objs[ghost]&&objs[ghost].p[1]<-10){objs.splice(ghost,1);objVer++;}ghost=-1;ghostKind=null;});
+ it.addEventListener('click',()=>{const i=addObj(it.dataset.k),rc=cv.getBoundingClientRect();
+  if(!snap(i,rc.left+rc.width/2,rc.top+rc.height*.62)){objs.splice(i,1);objVer++;}});});
+cv.addEventListener('dragover',e=>{if(!ghostKind)return;e.preventDefault();e.dataTransfer.dropEffect='copy';
+ if(ghost<0)ghost=addObj(ghostKind);snap(ghost,e.clientX,e.clientY);});
+cv.addEventListener('dragleave',()=>{if(ghost>=0){objs[ghost].p=[0,-50,0];objVer++;}});
+cv.addEventListener('drop',e=>{e.preventDefault();if(ghost>=0)snap(ghost,e.clientX,e.clientY);ghost=-1;ghostKind=null;});
+document.getElementById('clr').onclick=()=>{objs=[];objVer++;};
+let objSeen=0;
 const el=id=>document.getElementById(id);['sun','az'].forEach(i=>el(i).oninput=()=>{frame=0;bakeN=0;vLayer=0;});   // relearn in the background, image stays Fake RTX
 el('vc').oninput=()=>{frame=0;bakeN=0;vLayer=0;vKey='';everBaked=false;};['wet','bn'].forEach(i=>el(i).oninput=()=>{frame=0;});
-['ob','ox','oa','cmp','dbg'].forEach(i=>el(i).oninput=()=>{frame=0;});let oPrev='';
+['cmp','dbg'].forEach(i=>el(i).oninput=()=>{frame=0;});
 const U=n=>gl.getUniformLocation(pt,n);
 function loop(){
  const tgt=[0,1.4,-1.2],cam=[tgt[0]+Math.sin(yaw)*Math.cos(pit)*dist,tgt[1]+Math.sin(pit)*dist,tgt[2]+Math.cos(yaw)*Math.cos(pit)*dist];
@@ -306,31 +399,32 @@ function loop(){
  let r=[f[2],0,-f[0]];l=Math.hypot(...r);r=r.map(x=>-x/l);const u=[r[1]*f[2]-r[2]*f[1],r[2]*f[0]-r[0]*f[2],r[0]*f[1]-r[1]*f[0]];
  const el_=+el('sun').value,az=+el('az').value,sun=[Math.cos(el_)*Math.sin(az),Math.sin(el_),Math.cos(el_)*Math.cos(az)];
  {
-  const sKey=sun.join();var useC=el('vc').checked;
+  const sKey=sun.join();var useC=el('vc').checked;const baked0=useC&&everBaked;
   if(useC&&vLayer<VZ){gl.useProgram(pv);gl.bindFramebuffer(gl.FRAMEBUFFER,vFb);gl.viewport(0,0,VX,VY);
    gl.uniform3fv(UL(pv,'uSun'),sun);
-   for(let k=0;k<6&&vLayer<VZ;k++,vLayer++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,vTex[1-vCur],0,vLayer);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+   for(let k=0;k<(baked0?6:12)&&vLayer<VZ;k++,vLayer++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,vTex[1-vCur],0,vLayer);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.uniform1i(UL(pv,'uLayer'),vLayer);gl.drawArrays(gl.TRIANGLES,0,3);}
    if(vLayer>=VZ){vCur=1-vCur;vKey=sKey;frame=0;}}
   if(useC&&bakeN>=BAKE_N&&vKey===sKey)everBaked=true;var baked=useC&&everBaked,learning=useC&&(bakeN<BAKE_N||vLayer<VZ);
-  const ox=el('oa').checked?3.2*Math.sin(performance.now()/1600):+el('ox').value,obj=el('ob').checked?[ox,.55,.6,.55]:[0,0,0,0];
-  if(obj+''!==oPrev){frame=0;oPrev=obj+'';}
+  CAM={cam,r,u,f};if(objVer!==objSeen){frame=0;objSeen=objVer;}
+  const OP=new Float32Array(32),OS=new Float32Array(32);objs.forEach((o,i)=>{OP.set([...o.p,o.k],i*4);OS.set([...o.s,o.m],i*4);});
   const split=baked&&el('cmp').checked;['sd','tl','tr'].forEach(i=>el(i).style.display=split?'block':'none');if(baked!==wasBaked)frame=0;wasBaked=baked;
-  if(useC&&bakeN<BAKE_N){bakeN++;gl.useProgram(pb);gl.bindFramebuffer(gl.FRAMEBUFFER,cFb[1-cc]);gl.viewport(0,0,CW,CH);bindC(pb);
-   gl.uniform3fv(gl.getUniformLocation(pb,'uSun'),sun);gl.uniform1i(gl.getUniformLocation(pb,'uSeed'),seed);gl.uniform1f(gl.getUniformLocation(pb,'uWet'),+el('wet').value);
+  for(let it=0;it<(baked0?1:3)&&useC&&bakeN<BAKE_N;it++){bakeN++;gl.useProgram(pb);gl.bindFramebuffer(gl.FRAMEBUFFER,cFb[1-cc]);gl.viewport(0,0,CW,CH);bindC(pb);
+   gl.uniform3fv(gl.getUniformLocation(pb,'uSun'),sun);gl.uniform1i(gl.getUniformLocation(pb,'uSeed'),seed*4+it);gl.uniform1f(gl.getUniformLocation(pb,'uWet'),+el('wet').value);
    gl.drawArrays(gl.TRIANGLES,0,3);cc=1-cc;
    gl.useProgram(pe);gl.bindFramebuffer(gl.FRAMEBUFFER,eFb[1-ce]);gl.viewport(0,0,EW,EH);bindC(pe);
    gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.uniform1i(UL(pe,'uPrevEnv'),5);
-   gl.uniform3fv(UL(pe,'uSun'),sun);gl.uniform1i(UL(pe,'uSeed'),seed);gl.uniform1f(UL(pe,'uWet'),+el('wet').value);gl.uniform1i(UL(pe,'uN'),everBaked?Math.max(bakeN,12):bakeN);
+   gl.uniform3fv(UL(pe,'uSun'),sun);gl.uniform1i(UL(pe,'uSeed'),seed*4+it);gl.uniform1f(UL(pe,'uWet'),+el('wet').value);gl.uniform1i(UL(pe,'uN'),everBaked?Math.max(bakeN,12):bakeN);
    gl.drawArrays(gl.TRIANGLES,0,3);ce=1-ce;
    if(bakeN>=BAKE_N||everBaked){gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}}
-  gl.useProgram(pt);gl.bindFramebuffer(gl.FRAMEBUFFER,fb[1-cur]);gl.viewport(0,0,W,H);bindC(pt);gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.uniform1i(U('uEnv'),5);gl.uniform1f(U('uCache'),useC?1:0);gl.uniform1f(U('uBaked'),baked?1:0);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);gl.uniform1f(U('uVOk'),vKey===sKey?1:0);gl.uniform4fv(U('uObj'),obj);gl.uniform1f(U('uSplit'),split?1:0);gl.uniform1f(U('uDbg'),el('dbg').checked?1:0);
+  var idle=baked&&!learning&&!split&&frame>=24&&dragObj<0&&Math.hypot(cam[0]-pCam[0],cam[1]-pCam[1],cam[2]-pCam[2])<=1e-4;
+  if(!idle){gl.useProgram(pt);gl.bindFramebuffer(gl.FRAMEBUFFER,fb[1-cur]);gl.viewport(0,0,W,H);bindC(pt);gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.uniform1i(U('uEnv'),5);gl.uniform1f(U('uCache'),useC?1:0);gl.uniform1f(U('uBaked'),baked?1:0);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);gl.uniform1f(U('uVOk'),vKey===sKey?1:0);gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform1i(U('uON'),objs.length);gl.uniform1f(U('uSplit'),split?1:0);gl.uniform1f(U('uDbg'),el('dbg').checked?1:0);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[cur]);gl.uniform1i(U('uPrev'),0);
   gl.uniform2f(U('uRes'),W,H);gl.uniform1i(U('uFrame'),frame);gl.uniform1i(U('uSeed'),seed++);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,aux[cur]);gl.uniform1i(U('uPrevAux'),1);gl.uniformMatrix3fv(U('uPRot'),false,pRot||[...r,...u,...f]);gl.uniform3fv(U('uPCam'),pCam);gl.uniform1i(U('uBounces'),+el('bn').value);
   gl.uniform3fv(U('uCam'),cam);gl.uniform3fv(U('uSun'),sun);gl.uniform1f(U('uWet'),+el('wet').value);
   gl.uniformMatrix3fv(U('uRot'),false,[...r,...u,...f]);const mv=Math.hypot(cam[0]-pCam[0],cam[1]-pCam[1],cam[2]-pCam[2])>1e-4;gl.uniform1f(U('uMove'),mv?1:0);gl.uniform1f(U('uJit'),frame>0&&!mv?1:0);pRot=[...r,...u,...f];pCam=cam;
-  gl.drawArrays(gl.TRIANGLES,0,3);cur=1-cur;frame++;}
+  gl.drawArrays(gl.TRIANGLES,0,3);cur=1-cur;frame++;}}
  gl.useProgram(sh);gl.uniform1f(gl.getUniformLocation(sh,'uSpp'),Math.max(frame,1));gl.uniform1f(gl.getUniformLocation(sh,'uDn'),el('dn').checked&&!baked?1:0);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[cur]);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,aux[cur]);gl.uniform1i(gl.getUniformLocation(sh,'t'),0);gl.uniform1i(gl.getUniformLocation(sh,'t2'),1);gl.drawArrays(gl.TRIANGLES,0,3);
- el('st').textContent=!useC?frame+' spp — RT كامل (بدون تعلّم)':!baked?'① RT يعلّم الحجم… '+Math.round(Math.min(bakeN/BAKE_N,vLayer/VZ)*100)+'%':learning?'② Fake RTX — إعادة تعلّم في الخلفية '+Math.round(Math.min(bakeN/BAKE_N,vLayer/VZ)*100)+'% (ظلال دقيقة بلا ضوضاء)':'② Fake RTX ✓ — حسابات دقيقة عند الحواف فقط';requestAnimationFrame(loop);}
+ el('st').textContent=!useC?frame+' spp — RT كامل (بدون تعلّم)':!baked?'① RT يعلّم الحجم… '+Math.round(Math.min(bakeN/BAKE_N,vLayer/VZ)*100)+'%':learning?'② Fake RTX — إعادة تعلّم في الخلفية '+Math.round(Math.min(bakeN/BAKE_N,vLayer/VZ)*100)+'% (ظلال دقيقة بلا ضوضاء)':idle?'② Fake RTX ✓ — الصورة مستقرة، المعالج الرسومي متوقف ⏸':'② Fake RTX ✓ — حسابات دقيقة عند الحواف فقط';requestAnimationFrame(loop);}
 loop();
 </script></body></html>
