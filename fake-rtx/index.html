@@ -30,6 +30,8 @@ label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:v
 <label>عدد الارتدادات</label><input id="bn" type="range" min="1" max="6" step="1" value="4">
 <label><input id="vc" type="checkbox" checked> الماسك الحجمي 3D (ذاكرة الضوء)</label>
 <label><input id="dn" type="checkbox" checked> إزالة الضوضاء (Denoiser)</label>
+<label><input id="aa" type="checkbox" checked> تنعيم الحواف الهندسي الذكي (GSAA)</label>
+<label><input id="aad" type="checkbox"> إظهار الحواف المكتشفة</label>
 <label><input id="cmp" type="checkbox"> مقارنة: RT حقيقي | Fake RTX</label>
 <label><input id="dbg" type="checkbox"> إظهار مناطق التصحيح (أشعة حقيقية)</label>
 <div id="st"></div></div>
@@ -50,7 +52,7 @@ const VS=`#version 300 es
 in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
 const PT=`#version 300 es
 precision highp float;
-uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2,uPrevEnv,uEnv;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8];uniform int uON;uniform int uLayer;uniform float uSplit,uDbg,uVOk,uJit;
+uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2,uPrevEnv,uEnv;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8];uniform int uON;uniform int uLayer;uniform float uSplit,uDbg,uVOk,uJit,uAA,uAADbg;
 layout(location=0) out vec4 o;layout(location=1) out vec4 o1;
 const float PI=3.14159265;
 uint s;float rnd(){s=s*747796405u+2891336453u;uint w=((s>>((s>>28u)+4u))^s)*277803737u;return float((w>>22u)^w)/4294967296.;}
@@ -193,6 +195,23 @@ vec3 fakeRTX(vec3 p,vec3 n,vec3 v,vec3 rd,M m,inout float tr){
  vec2 h=march(po,R);vec3 L=sky(R);
  if(h.x>0.){vec3 p2=po+R*h.x,n2=nrm(p2);M m2=mat(h.y,p2);L=m2.e.x>0.?vec3(0):fakeShade(p2,n2,-R,m2,dum);}   // emitters come from the direct term
  return col+Fr*mix(L,cacheE(p,R)/PI,smoothstep(.05,.4,m.r));}
+// ===== GSAA: geometric SDF anti-aliasing. Edges are found exactly from the scene geometry (not guessed from colour
+// like FXAA, not accumulated over frames like TAA), then only those pixels are supersampled with real sub-pixel rays.
+// Deterministic: no blur, no ghosting, no shimmer while moving.
+// primary march that also reports a near-miss: the ray passed within ~2 px of a silhouette it did not hit
+vec2 marchE(vec3 ro,vec3 rd,float pa,inout float nm){float t=.002,ph=1e9,pt=0.;
+ for(int i=0;i<180;i++){vec2 h=map(ro+rd*t);if(h.x<.0006*t)return vec2(t,h.y);
+  if(h.x>ph&&ph<2.*pa*pt)nm=1.;ph=h.x;pt=t;t+=h.x;if(t>60.)break;}
+ return vec2(-1);}
+// hit side: probe the surface's tangent plane one footprint away. A continuing surface stays at distance ~0 with the
+// same material and albedo; an outline, crease, junction or texture edge (mortar, tiles) does not.
+float edgeAt(vec3 p,vec3 n,float id,vec3 rd,float fp){
+ float r=1.5*fp/max(abs(dot(n,rd)),.25),la=dot(mat(id,p).a,vec3(.2126,.7152,.0722));mat3 B=onb(n);
+ for(int k=0;k<4;k++){vec2 o=k<2?vec2(k==0?1.:-1.,0.):vec2(0.,k==2?1.:-1.);vec3 q=p+B*vec3(o*r,0.);vec2 d=map(q);
+  if(abs(d.x)>.2*r||abs(d.y-id)>.5||abs(dot(mat(id,q).a,vec3(.2126,.7152,.0722))-la)>.04)return 1.;}
+ return 0.;}
+vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,inout float tr){if(h.x<0.)return sky(rd);
+ vec3 p=ro+rd*h.x,n=nrm(p);M m=mat(h.y,p);return m.e.x>0.?m.e:fakeRTX(p,n,-rd,rd,m,tr);}
 void main(){
  s=uint(gl_FragCoord.x)*1973u+uint(gl_FragCoord.y)*9277u+uint(uSeed)*26699u;
  vec2 jt=vec2(rnd(),rnd());if(uBaked>.5&&uJit<.5)jt=vec2(.5);   // no sub-pixel jitter while anything moves: no shimmer
@@ -201,9 +220,19 @@ void main(){
  vec3 acc=vec3(0),thr=vec3(1),rd0=rd,alb0=vec3(1);float d0=60.,r0=1.;bool sp=false;
  vec3 sunCol=SUNC;float tr=0.;
  bool left=uSplit>.5&&gl_FragCoord.x<uRes.x*.5;float cacheL=left?0.:uCache,bakedL=left?0.:uBaked;   // left half = pure RT teacher
- if(bakedL>.5){vec2 h=march(ro,rd);
+ if(bakedL>.5){float pa=1./(1.6*uRes.y),edge=0.;vec2 h=marchE(ro,rd,pa,edge);
   if(h.x<0.)acc=sky(rd);else{d0=h.x;vec3 p=ro+rd*h.x,n=nrm(p);M m=mat(h.y,p);
-   alb0=m.e.x>0.?vec3(1):max(m.a,vec3(.03));r0=m.r;acc=m.e.x>0.?m.e:fakeRTX(p,n,-rd,rd,m,tr);}}
+   alb0=m.e.x>0.?vec3(1):max(m.a,vec3(.03));r0=m.r;acc=m.e.x>0.?m.e:fakeRTX(p,n,-rd,rd,m,tr);
+   if(uAA>.5&&edge<.5)edge=edgeAt(p,n,h.y,rd,pa*h.x);}
+  if(uAA>.5&&edge>.5){
+   // 4 rotated-grid sub-pixel rays + the centre. Weighting by 1/(1+luma) resolves in tone-mapped space, so a bright
+   // sky behind a dark beam still gives a smooth ramp instead of a hard step.
+   float tm=.8*dot(alb0,vec3(.33)),w=1./(1.+tm*dot(acc,vec3(.2126,.7152,.0722))),ws=w;vec3 sum=acc*w;
+   for(int k=0;k<4;k++){vec2 o=k==0?vec2(.125,.375):k==1?vec2(-.375,.125):k==2?vec2(-.125,-.375):vec2(.375,-.125);
+    vec3 rk=normalize(uRot*vec3(uv+o/uRes.y,1.6));vec3 c=shadeHit(ro,rk,march(ro,rk),tr);
+    float wk=1./(1.+tm*dot(c,vec3(.2126,.7152,.0722)));sum+=c*wk;ws+=wk;}
+   acc=sum/ws;
+   if(uAADbg>.5)acc=mix(acc,vec3(1.4,.1,1.6)/max(alb0,vec3(.03)),.45);}}
  else for(int b=0;b<7;b++){
   if(b>uBounces)break;
   vec2 h=march(ro,rd);
@@ -391,7 +420,7 @@ document.getElementById('clr').onclick=()=>{objs=[];objVer++;};
 let objSeen=0;
 const el=id=>document.getElementById(id);['sun','az'].forEach(i=>el(i).oninput=()=>{frame=0;bakeN=0;vLayer=0;});   // relearn in the background, image stays Fake RTX
 el('vc').oninput=()=>{frame=0;bakeN=0;vLayer=0;vKey='';everBaked=false;};['wet','bn'].forEach(i=>el(i).oninput=()=>{frame=0;});
-['cmp','dbg'].forEach(i=>el(i).oninput=()=>{frame=0;});
+['cmp','dbg','aa','aad'].forEach(i=>el(i).oninput=()=>{frame=0;});
 const U=n=>gl.getUniformLocation(pt,n);
 function loop(){
  const tgt=[0,1.4,-1.2],cam=[tgt[0]+Math.sin(yaw)*Math.cos(pit)*dist,tgt[1]+Math.sin(pit)*dist,tgt[2]+Math.cos(yaw)*Math.cos(pit)*dist];
@@ -418,7 +447,7 @@ function loop(){
    gl.drawArrays(gl.TRIANGLES,0,3);ce=1-ce;
    if(bakeN>=BAKE_N||everBaked){gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.generateMipmap(gl.TEXTURE_2D);}}
   var idle=baked&&!learning&&!split&&frame>=24&&dragObj<0&&Math.hypot(cam[0]-pCam[0],cam[1]-pCam[1],cam[2]-pCam[2])<=1e-4;
-  if(!idle){gl.useProgram(pt);gl.bindFramebuffer(gl.FRAMEBUFFER,fb[1-cur]);gl.viewport(0,0,W,H);bindC(pt);gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.uniform1i(U('uEnv'),5);gl.uniform1f(U('uCache'),useC?1:0);gl.uniform1f(U('uBaked'),baked?1:0);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);gl.uniform1f(U('uVOk'),vKey===sKey?1:0);gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform1i(U('uON'),objs.length);gl.uniform1f(U('uSplit'),split?1:0);gl.uniform1f(U('uDbg'),el('dbg').checked?1:0);
+  if(!idle){gl.useProgram(pt);gl.bindFramebuffer(gl.FRAMEBUFFER,fb[1-cur]);gl.viewport(0,0,W,H);bindC(pt);gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,eTex[ce]);gl.uniform1i(U('uEnv'),5);gl.uniform1f(U('uCache'),useC?1:0);gl.uniform1f(U('uBaked'),baked?1:0);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);gl.uniform1f(U('uVOk'),vKey===sKey?1:0);gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform1i(U('uON'),objs.length);gl.uniform1f(U('uSplit'),split?1:0);gl.uniform1f(U('uDbg'),el('dbg').checked?1:0);gl.uniform1f(U('uAA'),el('aa').checked?1:0);gl.uniform1f(U('uAADbg'),el('aad').checked?1:0);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[cur]);gl.uniform1i(U('uPrev'),0);
   gl.uniform2f(U('uRes'),W,H);gl.uniform1i(U('uFrame'),frame);gl.uniform1i(U('uSeed'),seed++);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,aux[cur]);gl.uniform1i(U('uPrevAux'),1);gl.uniformMatrix3fv(U('uPRot'),false,pRot||[...r,...u,...f]);gl.uniform3fv(U('uPCam'),pCam);gl.uniform1i(U('uBounces'),+el('bn').value);
   gl.uniform3fv(U('uCam'),cam);gl.uniform3fv(U('uSun'),sun);gl.uniform1f(U('uWet'),+el('wet').value);
