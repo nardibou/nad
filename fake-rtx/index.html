@@ -11,6 +11,7 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 #ui h1{font-size:15px;margin:0 0 8px;color:var(--acc)}
 label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:var(--acc)}
 #st{margin-top:8px;font-size:12px;opacity:.8;text-align:right}
+#gpu{margin-top:6px;font-size:11px;opacity:.75;direction:ltr;text-align:right;word-break:break-word}#gpu.sw{color:#ff8a6a;opacity:1}
 .tag{position:fixed;bottom:14px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:none}
 #pal{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px;align-items:center;user-select:none}
 #pal .it{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;padding:6px 8px;border-radius:8px;cursor:grab;border:1px solid transparent}
@@ -34,7 +35,7 @@ label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:v
 <label><input id="aad" type="checkbox"> إظهار الحواف المكتشفة</label>
 <label><input id="cmp" type="checkbox"> مقارنة: RT حقيقي | Fake RTX</label>
 <label><input id="dbg" type="checkbox"> إظهار مناطق التصحيح (أشعة حقيقية)</label>
-<div id="st"></div></div>
+<div id="st"></div><div id="gpu"></div></div>
 <div id="pal">
  <div class="it" draggable="true" data-k="red"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#ff9a8a,#b3170e 60%,#4a0602)"></div>كرة حمراء</div>
  <div class="it" draggable="true" data-k="white"><div class="ic" style="background:radial-gradient(circle at 35% 30%,#fff,#cfc8bd 60%,#6d675e)"></div>كرة بيضاء</div>
@@ -46,8 +47,14 @@ label{display:block;margin:8px 0 2px}input[type=range]{width:100%;accent-color:v
 </div>
 <div id="hint">اسحب أي جسم إلى أي سطح: أرض، جدار، مذبح، عمود · اسحبه لتحريكه · العجلة فوقه = الحجم · نقرتان = حذف</div>
 <script>
-const cv=document.getElementById('c'),gl=cv.getContext('webgl2',{antialias:false});
+const cv=document.getElementById('c'),gl=cv.getContext('webgl2',{antialias:false,powerPreference:'high-performance'});   // ask for the discrete GPU on dual-GPU machines
 if(!gl||!gl.getExtension('EXT_color_buffer_float')){document.getElementById('st').textContent='WebGL2 float غير مدعوم';throw 0}
+{const gi=document.getElementById('gpu'),dx=gl.getExtension('WEBGL_debug_renderer_info');
+ const name=String(dx?gl.getParameter(dx.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER));
+ // software rasterisers run the shaders on the CPU: tens of times slower
+ const sw=/swiftshader|llvmpipe|softpipe|basic render|microsoft basic|software/i.test(name);
+ gi.textContent='GPU: '+name.replace(/^ANGLE \((.*)\)$/,'$1');
+ if(sw){gi.className='sw';gi.textContent+=' — ⚠ رسم برمجي على المعالج! فعّل "Use graphics acceleration" في إعدادات المتصفح';}}
 const VS=`#version 300 es
 in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
 const PT=`#version 300 es
