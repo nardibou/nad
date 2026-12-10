@@ -63,9 +63,14 @@ in vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
 const PT=`#version 300 es
 precision highp float;
 #define ZERO min(uFrame,0)
-uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8];uniform int uON;uniform int uLayer,uPass;uniform highp sampler3D uF0,uF1,uF2,uF3,uF4,uF5;uniform float uFOk;uniform float uSplit,uDbg,uVOk,uJit,uAA,uAADbg;
+uniform sampler2D uPrev;uniform vec2 uRes;uniform int uFrame,uBounces,uSeed;uniform sampler2D uC0,uC1,uC2;uniform int uN;uniform float uCache,uBaked;uniform sampler2D uPrevAux;uniform mat3 uPRot;uniform vec3 uPCam;uniform float uMove;uniform vec3 uCam,uSun;uniform mat3 uRot;uniform float uWet;uniform highp sampler3D uV;uniform vec4 uOP[8],uOS[8],uOB;uniform int uON;uniform int uLayer,uPass;uniform highp sampler3D uF0,uF1,uF2,uF3,uF4,uF5;uniform float uFOk;uniform float uSplit,uDbg,uVOk,uJit,uAA,uAADbg;
 layout(location=0) out vec4 o;layout(location=1) out vec4 o1;
 const float PI=3.14159265;
+// pixel footprint (half width, metres) of the current shading point; 0 = unfiltered (learning passes)
+float gFP=0.;
+// exact box filter of a periodic line pattern: fraction of [x-w,x+w] where fract(x) >= e
+float lineF(float x,float e,float w){if(w<1e-4)return step(e,fract(x));w=min(w,.5);
+ vec2 a=vec2(x-w,x+w),I=floor(a)*(1.-e)+max(fract(a)-e,0.);return (I.y-I.x)/(2.*w);}
 uint s;float rnd(){s=s*747796405u+2891336453u;uint w=((s>>((s>>28u)+4u))^s)*277803737u;return float((w>>22u)^w)/4294967296.;}
 float box(vec3 p,vec3 b){vec3 q=abs(p)-b;return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.);}
 float cylZ(vec3 p,float r,float h){vec2 d=abs(vec2(length(p.xy),p.z))-vec2(r,h);return min(max(d.x,d.y),0.)+length(max(d,0.));}
@@ -85,7 +90,8 @@ vec2 map(vec3 p){
  w=max(w,(p.y-5.2+.6*sin(p.x*1.7)+.4*sin(p.z*2.3))/1.7); // ruined broken top (/1.7 = gradient bound, keeps it a valid SDF)
  w=min(w,box(p-vec3(1.6,4.6,-1.5),vec3(4.,.22,.25)));     // fallen beam
  r=U(r,vec2(w,2.));
- float st=1e9;for(int i=0;i<6;i++){float fi=float(i);st=min(st,box(p-vec3(-5.4,.2+fi*.4,-2.6+fi*.5),vec3(1.1,.2+fi*.2,.25+fi*.25)*vec3(1,1,1)));}
+ float st=box(p-vec3(-5.4,1.7,-.725),vec3(1.1,1.7,2.125));   // bound: skip the 6 boxes when far
+ if(st<r.x)for(int i=0;i<6;i++){float fi=float(i);st=min(st,box(p-vec3(-5.4,.2+fi*.4,-2.6+fi*.5),vec3(1.1,.2+fi*.2,.25+fi*.25)*vec3(1,1,1)));}
  r=U(r,vec2(st,2.));
  float pl=min(box(p-vec3(3.2,1.1,-1.),vec3(.35,1.1,.35)),box(p-vec3(-2.6,.7,0.4),vec3(.35,.7,.35)));
  r=U(r,vec2(pl-.03,5.));
@@ -95,17 +101,17 @@ vec2 map(vec3 p){
  r=U(r,vec2(box(p-vec3(0,.3,-1.2),vec3(.45,.3,.45))-.03,5.));   // altar
  r=U(r,vec2(length(p-vec3(0,.95,-1.2))-.32,3.));               // gold relic
  r=U(r,vec2(length(p-vec3(3.2,2.45,-1.))-.22,4.));             // brazier flame
- if(uON>0)r=U(r,dmap(p));
+ if(uON>0&&length(p-uOB.xyz)-uOB.w<r.x)r=U(r,dmap(p));   // bounding sphere of all dropped objects
  return r;}
 vec2 march(vec3 ro,vec3 rd){float t=.002;for(int i=ZERO;i<180;i++){vec2 h=map(ro+rd*t);if(h.x<.0006*t)return vec2(t,h.y);t+=h.x;if(t>60.)break;}return vec2(-1);}
 // tetrahedral gradient in a loop: one copy of map() instead of six inlined copies
 vec3 nrm(vec3 p){vec3 n=vec3(0);for(int i=ZERO;i<4;i++){vec3 e=.5773*(2.*vec3(((i+3)>>1)&1,(i>>1)&1,i&1)-1.);n+=e*map(p+e*.0008).x;}return normalize(n);}
 struct M{vec3 a;float r,m;vec3 e;};
 M mat(float id,vec3 p){
- if(id<1.5){float tile=step(.03,fract(p.x*.8))*step(.03,fract(p.z*.8));float wet=smoothstep(1.6,1.2,length(p.xz-vec2(.5,1.)));
+ if(id<1.5){float tile=lineF(p.x*.8,.03,gFP*.8)*lineF(p.z*.8,.03,gFP*.8);float wet=smoothstep(1.6,1.2,length(p.xz-vec2(.5,1.)));
   return M(mix(vec3(.18),vec3(.42,.39,.35)*(.85+.15*tile),1.-wet*.6),mix(.75,uWet,wet),0.,vec3(0));}
  if(id<2.5){float row=floor(p.y/.22);float bx=fract((p.x+p.z)/.5+row*.5),by=fract(p.y/.22);
-  float mort=step(.06,bx)*step(.1,by);float v=fract(sin(row*13.1+floor((p.x+p.z)/.5+row*.5)*7.7)*4375.);
+  float mort=lineF((p.x+p.z)/.5+row*.5,.06,gFP*2.)*lineF(p.y/.22,.1,gFP/.22);float v=fract(sin(row*13.1+floor((p.x+p.z)/.5+row*.5)*7.7)*4375.);
   return M(mix(vec3(.55,.52,.46),vec3(.5,.24,.15)*(.75+.4*v),mort),.85,0.,vec3(0));}
  if(id<3.5)return M(vec3(1.,.78,.34),.18,1.,vec3(0));
  if(id<4.5)return M(vec3(0),1.,0.,vec3(28,11,3));
@@ -267,14 +273,15 @@ vec2 marchE(vec3 ro,vec3 rd,float pa,inout float nm){float t=.002,ph=1e9,pt=0.;
   if(h.x>ph&&ph<2.*pa*pt)nm=1.;ph=h.x;pt=t;t+=h.x;if(t>60.)break;}
  return vec2(-1);}
 // hit side: probe the surface's tangent plane one footprint away. A continuing surface stays at distance ~0 with the
-// same material and albedo; an outline, crease, junction or texture edge (mortar, tiles) does not.
+// same material; an outline, crease or junction does not. Texture lines are filtered in mat() instead.
 float edgeAt(vec3 p,vec3 n,float id,vec3 rd,float fp){
- float r=1.5*fp/max(abs(dot(n,rd)),.25),la=dot(mat(id,p).a,vec3(.2126,.7152,.0722));mat3 B=onb(n);
+ float r=1.5*fp/max(abs(dot(n,rd)),.25);mat3 B=onb(n);
  for(int k=ZERO;k<4;k++){vec2 o=k<2?vec2(k==0?1.:-1.,0.):vec2(0.,k==2?1.:-1.);vec3 q=p+B*vec3(o*r,0.);vec2 d=map(q);
-  if(abs(d.x)>.2*r||abs(d.y-id)>.5||abs(dot(mat(id,q).a,vec3(.2126,.7152,.0722))-la)>.04)return 1.;}
+  if(abs(d.x)>.2*r||abs(d.y-id)>.5)return 1.;}
  return 0.;}
+float gPA=0.;
 vec3 shadeHit(vec3 ro,vec3 rd,vec2 h,inout float tr){if(h.x<0.)return sky(rd);
- vec3 p=ro+rd*h.x,n=nrm(p);M m=mat(h.y,p);return m.e.x>0.?m.e:fakeRTX(p,n,-rd,rd,m,tr);}
+ vec3 p=ro+rd*h.x,n=nrm(p);gFP=.5*gPA*h.x/max(abs(dot(n,rd)),.2);M m=mat(h.y,p);return m.e.x>0.?m.e:fakeRTX(p,n,-rd,rd,m,tr);}
 #endif
 void main(){
  s=uint(gl_FragCoord.x)*1973u+uint(gl_FragCoord.y)*9277u+uint(uSeed)*26699u;
@@ -285,7 +292,7 @@ void main(){
  vec3 sunCol=SUNC;float tr=0.;
  float cacheL=uCache,bakedL=uBaked;
 #ifdef FAKE
- {float pa=1./(1.6*uRes.y),edge=0.;vec2 h=marchE(ro,rd,pa,edge);
+ {float pa=1./(1.6*uRes.y),edge=0.;gPA=pa;vec2 h=marchE(ro,rd,pa,edge);
   if(h.x>0.){d0=h.x;vec3 p=ro+rd*h.x,n=nrm(p);M m=mat(h.y,p);
    alb0=m.e.x>0.?vec3(1):max(m.a,vec3(.03));r0=m.r;
    if(uAA>.5&&edge<.5)edge=edgeAt(p,n,h.y,rd,pa*h.x);}
@@ -306,7 +313,7 @@ void main(){
   vec2 h=march(ro,rd);
   if(h.x<0.){acc+=thr*sky(rd);break;}
   if(b==0)d0=h.x;
-  vec3 p=ro+rd*h.x,n=nrm(p),v=-rd;M m=mat(h.y,p);
+  vec3 p=ro+rd*h.x,n=nrm(p),v=-rd;gFP=b==0?.5*h.x/(1.6*uRes.y)/max(abs(dot(n,rd)),.2):0.;M m=mat(h.y,p);
   if(b==0){alb0=m.e.x>0.?vec3(1):max(m.a,vec3(.03));r0=m.r;}
   if(m.e.x>0.){if(b==0||sp)acc+=thr*m.e;break;}   // emitters reached by chance are already counted by NEE
   vec3 po=p+n*.004;
@@ -354,9 +361,16 @@ void main(){
  if(any(isnan(pr))||any(isinf(pr.rgb))){pr=vec4(acc,d0);hist=1.;}
  o=vec4(mix(pr.rgb,acc,1./hist),d0);o1=vec4(alb0,hist);}`;
 const SHOW=`#version 300 es
-precision highp float;uniform sampler2D t,t2;uniform float uSpp,uDn;out vec4 o;
+precision highp float;uniform sampler2D t,t2;uniform float uSpp,uDn,uSc;out vec4 o;
 float L(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
-void main(){ivec2 P=ivec2(gl_FragCoord.xy);vec4 C=texelFetch(t,P,0);vec3 x=C.rgb;
+vec4 bil(sampler2D s,vec2 q,ivec2 mx){vec2 f=fract(q-.5);ivec2 i=ivec2(floor(q-.5));
+ vec4 a=texelFetch(s,clamp(i,ivec2(0),mx),0),b=texelFetch(s,clamp(i+ivec2(1,0),ivec2(0),mx),0),c=texelFetch(s,clamp(i+ivec2(0,1),ivec2(0),mx),0),d=texelFetch(s,clamp(i+1,ivec2(0),mx),0);
+ return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);}
+void main(){
+ if(uSc<.999){ivec2 mx=ivec2(floor(vec2(textureSize(t,0))*uSc))-1;vec2 q=gl_FragCoord.xy*uSc;vec4 C=bil(t,q,mx),A=bil(t2,q,mx);
+  vec3 x=C.rgb*A.rgb*.8;x=clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);
+  o=vec4(mix(x*12.92,1.055*pow(x,vec3(1./2.4))-.055,step(.0031308,x)),1);return;}
+ ivec2 P=ivec2(gl_FragCoord.xy);vec4 C=texelFetch(t,P,0);vec3 x=C.rgb;
  // edge-aware cross-bilateral denoiser: depth (geometry edges) + luminance (texture/shadow edges); fades out as samples converge
  vec4 A=texelFetch(t2,P,0);float k=uDn/sqrt(A.a);
  if(k>.02){vec3 s=vec3(0);float ws=0.;for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++){vec4 n=texelFetch(t,P+ivec2(i,j),0);
@@ -438,14 +452,17 @@ function bindC(p){for(let k=0;k<3;k++){gl.activeTexture(gl.TEXTURE2+k);gl.bindTe
 gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
 let W,H,tex=[],aux=[],fb=[],frame=0,cur=0,seed=0,pRot=null,pCam=[0,0,0];
-function rt(){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,W,H,0,gl.RGBA,gl.FLOAT,null);
+let FW=8,FH=8;
+function rt(){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,FW,FH,0,gl.RGBA,gl.FLOAT,null);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
  const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return[t,f];}
-let scale=1,movScale=1,scaleLock=0,stillN=0,slowN=0,fastN=0,cool=0,upBlock=0,lastIn=0;
-function resize(){const k=Math.min(devicePixelRatio,1)*scale;W=cv.width=Math.max(8,Math.floor(innerWidth*k));H=cv.height=Math.max(8,Math.floor(innerHeight*k));
+let scale=1,movScale=1,scaleLock=0,stillN=0,goodN=0,lastIn=-1e9;
+function applyScale(){W=Math.max(8,Math.round(FW*scale));H=Math.max(8,Math.round(FH*scale));frame=0;}
+function resize(){const k=Math.min(devicePixelRatio,1);FW=cv.width=Math.max(8,Math.floor(innerWidth*k));FH=cv.height=Math.max(8,Math.floor(innerHeight*k));
  tex.concat(aux).forEach(t=>gl.deleteTexture(t));fb.forEach(f=>gl.deleteFramebuffer(f));
- tex=[];aux=[];fb=[];for(let i=0;i<2;i++){const[t,f]=rt(),[a,f2]=rt();gl.deleteFramebuffer(f2);gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,a,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);tex.push(t);aux.push(a);fb.push(f);}frame=0;}
-function setScale(s){if(scaleLock)s=1;if(s!==scale){scale=s;resize();}}
+ tex=[];aux=[];fb=[];for(let i=0;i<2;i++){const[t,f]=rt(),[a,f2]=rt();gl.deleteFramebuffer(f2);gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,a,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);tex.push(t);aux.push(a);fb.push(f);}
+ applyScale();}
+function setScale(s){if(scaleLock)s=1;if(s!==scale){scale=s;applyScale();}}
 addEventListener('resize',resize);resize();
 let yaw=.35,pit=.18,dist=9,drag=null;
 // ===== MAGIC DRAG & DROP: CPU copy of the static SDF so objects snap onto any surface (floor, wall, altar, beam, stairs)
@@ -470,7 +487,7 @@ function jray(ro,rd,skip){let t=.01;for(let i=0;i<220;i++){const p=V3.a(ro,V3.m(
 function jnrm(p,skip){const e=.002,f=(x,y,z)=>jmap([p[0]+x,p[1]+y,p[2]+z],skip)[0];
  const n=[f(e,0,0)-f(-e,0,0),f(0,e,0)-f(0,-e,0),f(0,0,e)-f(0,0,-e)],l=V3.l(n);return V3.m(n,1/l);}
 let CAM=null;
-function camRay(cx,cy){const rc=cv.getBoundingClientRect(),px=(cx-rc.left)*W/rc.width,py=(cy-rc.top)*H/rc.height;
+function camRay(cx,cy){const rc=cv.getBoundingClientRect(),px=(cx-rc.left)*W/rc.width,py=(cy-rc.top)*H/rc.height;   // W,H = current render size
  const ux=(px-.5*W)/H,uy=((H-py)-.5*H)/H,d=V3.a(V3.a(V3.m(CAM.r,ux),V3.m(CAM.u,uy)),V3.m(CAM.f,1.6));return[CAM.cam,V3.m(d,1/V3.l(d))];}
 // snap: put the object on the hit surface along its normal (sphere: radius, box: support extent along the normal)
 function place(o){const n=o.n,ext=o.k===0?o.s[0]:Math.abs(n[0])*o.s[0]+Math.abs(n[1])*o.s[1]+Math.abs(n[2])*o.s[2];
@@ -505,6 +522,9 @@ cv.addEventListener('dragleave',()=>{if(ghost>=0){objs[ghost].p=[0,-50,0];objVer
 cv.addEventListener('drop',e=>{e.preventDefault();if(ghost>=0)snap(ghost,e.clientX,e.clientY);ghost=-1;ghostKind=null;});
 document.getElementById('clr').onclick=()=>{objs=[];objVer++;};
 let objSeen=0;
+function objBound(){if(!objs.length)return[0,-99,0,0];let lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];
+ objs.forEach(o=>{const r=o.k===0?o.s[0]:Math.hypot(...o.s);for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],o.p[a]-r);hi[a]=Math.max(hi[a],o.p[a]+r);}});
+ const c=lo.map((v,a)=>(v+hi[a])/2);return[...c,Math.hypot(hi[0]-c[0],hi[1]-c[1],hi[2]-c[2])+.01];}
 const el=id=>document.getElementById(id);['sun','az'].forEach(i=>el(i).oninput=()=>{frame=0;bakeN=0;vLayer=0;fineK=0;fineL=0;lastIn=performance.now();});   // relearn in the background, image stays Fake RTX
 el('vc').oninput=()=>{frame=0;bakeN=0;vLayer=0;fineK=0;fineL=0;vKey='';fKey='';learnedOnce=false;};['wet','bn'].forEach(i=>el(i).oninput=()=>{frame=0;lastIn=performance.now();});
 ['cmp','dbg','aa','aad'].forEach(i=>el(i).oninput=()=>{frame=0;});
@@ -519,7 +539,7 @@ function drawPT(P,x0,x1,cache,cam,r,u,f,sun,OP,OS,mv){
  gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_3D,vTex[vCur]);gl.uniform1i(U('uV'),6);
  if(P===pf){for(let k=0;k<6;k++){gl.activeTexture(gl.TEXTURE7+k);gl.bindTexture(gl.TEXTURE_3D,fTex[k]);gl.uniform1i(U('uF'+k),7+k);}gl.uniform1f(U('uFOk'),fKey===sun.join()?1:0);}
 gl.uniform1f(U('uVOk'),vKey===sun.join()?1:0);
- gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform1i(U('uON'),objs.length);
+ gl.uniform4fv(U('uOP'),OP);gl.uniform4fv(U('uOS'),OS);gl.uniform4fv(U('uOB'),objBound());gl.uniform1i(U('uON'),objs.length);
  gl.uniform1f(U('uDbg'),el('dbg').checked?1:0);gl.uniform1f(U('uAA'),el('aa').checked?1:0);gl.uniform1f(U('uAADbg'),el('aad').checked?1:0);
  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[cur]);gl.uniform1i(U('uPrev'),0);
  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,aux[cur]);gl.uniform1i(U('uPrevAux'),1);
@@ -542,15 +562,18 @@ function loop(t){requestAnimationFrame(loop);
  const sKey=sun.join(),useC=el('vc').checked;
  // learning runs in the background under a frame-time budget: no single frame may stall the GPU
  // (Windows resets the driver after ~2 s of GPU work, which is what loses the WebGL context)
- if(ftAvg>40)budget=Math.max(1,budget-1);else if(ftAvg<24)budget=Math.min(16,budget+1);
- if(useC&&shown>3&&ready(pb)&&ready(pv)&&ready(pfi)){
+ // learning gets only the spare time of a 60 fps frame: halve at once on a missed frame, grow slowly when frames are on time
+ const act=dragObj>=0||!!drag||t-lastIn<300;
+ if(dt>22)budget=Math.max(1,budget>>1);else if(ftAvg<18)budget=Math.min(16,budget+1);
+ const learnNow=!act||shown%4===0;   // interacting: learning nearly paused, the frame goes to the image
+ if(useC&&learnNow&&shown>3&&ready(pb)&&ready(pv)&&ready(pfi)){
   // 1) sun / brazier visibility volume
   if(vLayer<VZ){gl.useProgram(pv);gl.bindFramebuffer(gl.FRAMEBUFFER,vFb);gl.viewport(0,0,VX,VY);gl.uniform3fv(UL(pv,'uSun'),sun);
    for(let k=0;k<budget&&vLayer<VZ;k++,vLayer++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,vTex[1-vCur],0,vLayer);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.uniform1i(UL(pv,'uLayer'),vLayer);gl.drawArrays(gl.TRIANGLES,0,3);}
    if(vLayer>=VZ){vCur=1-vCur;vKey=sKey;frame=0;}}
   // 2) coarse probes + HDR capture. Relearning (sun moved) blends in from the old light instead of restarting.
-  for(let it=0;it<(budget>=8?4:1)&&bakeN<BAKE_N&&(budget>1||vLayer>=VZ||shown%2);it++){bakeN++;const n0=learnedOnce?6:0;
+  for(let it=0;it<Math.max(1,budget>>2)&&bakeN<BAKE_N&&(budget>1||vLayer>=VZ||shown%2);it++){bakeN++;const n0=learnedOnce?6:0;
    gl.useProgram(pb);gl.bindFramebuffer(gl.FRAMEBUFFER,cFb[1-cc]);gl.viewport(0,0,CW,CH);bindC(pb);
    gl.uniform3fv(UL(pb,'uSun'),sun);gl.uniform1i(UL(pb,'uPass'),bakeN-1);gl.uniform1i(UL(pb,'uN'),bakeN+n0);
    gl.drawArrays(gl.TRIANGLES,0,3);cc=1-cc;
@@ -558,7 +581,7 @@ function loop(t){requestAnimationFrame(loop);
   // 3) fine adaptive mask, gathered from the finished coarse solution
   if(fineOK&&bakeN>=BAKE_N&&fineK<FINE_N){gl.useProgram(pfi);gl.bindFramebuffer(gl.FRAMEBUFFER,fFb);gl.viewport(0,0,VX,VY);bindC(pfi);gl.uniform3fv(UL(pfi,'uSun'),sun);
    gl.enable(gl.BLEND);gl.blendFunc(gl.CONSTANT_ALPHA,gl.ONE_MINUS_CONSTANT_ALPHA);
-   for(let k=0;k<budget*4&&fineK<FINE_N;k++){const at=[];for(let a=0;a<6;a++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+a,fTex[a],0,fineL);at.push(gl.COLOR_ATTACHMENT0+a);}
+   for(let k=0;k<budget&&fineK<FINE_N;k++){const at=[];for(let a=0;a<6;a++){gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+a,fTex[a],0,fineL);at.push(gl.COLOR_ATTACHMENT0+a);}
     gl.drawBuffers(at);gl.blendColor(0,0,0,1/(fineK+1));
     gl.uniform1i(UL(pfi,'uLayer'),fineL);gl.uniform1i(UL(pfi,'uPass'),fineK);gl.drawArrays(gl.TRIANGLES,0,3);
     if(++fineL>=VZ){fineL=0;fineK++;}}
@@ -569,21 +592,21 @@ function loop(t){requestAnimationFrame(loop);
  const wantRT=!useC||el('cmp').checked,rtOk=wantRT&&ready(pr),split=useC&&el('cmp').checked&&rtOk,full=!useC&&rtOk;
  const mode=(full?'rt':'fake')+(split?'|':'');if(mode!==lastMode){frame=0;lastMode=mode;}
  ['sd','tl','tr'].forEach(i=>el(i).style.display=split?'block':'none');
- const mv=Math.hypot(cam[0]-pCam[0],cam[1]-pCam[1],cam[2]-pCam[2])>1e-4;
+ const mv=!!pRot&&Math.hypot(cam[0]-pCam[0],cam[1]-pCam[1],cam[2]-pCam[2])>1e-4;
  // Fake RTX is deterministic: once anti-aliasing has converged and nothing changes, the GPU stops working
  // dynamic resolution: while something moves, drop internal resolution until frames are smooth; full sharpness when still
- const act=mv||dragObj>=0||!!drag||t-lastIn<300;
- if(act){stillN=0;if(scale!==movScale)setScale(movScale);
-  if(cool>0)cool--;
-  else if(dt>26){fastN=0;if(++slowN>5&&movScale>.4){movScale=Math.max(.4,+(movScale-.15).toFixed(2));slowN=0;cool=20;upBlock=t+15000;}}
-  else{slowN=0;if(dt<19&&movScale<1&&t>upBlock){if(++fastN>150){movScale=Math.min(1,+(movScale+.15).toFixed(2));fastN=0;cool=20;}}else fastN=0;}}
- else if(++stillN>10&&scale!==1)setScale(1);
- const idle=!full&&!learning&&!split&&frame>=24&&!act;
+ const moving=act||mv;
+ // dynamic resolution: on a missed frame scale down in proportion to how late it was; creep back up after 1 s on time
+ if(moving){stillN=0;if(scale!==movScale)setScale(movScale);
+  if(dt>22){movScale=Math.max(.35,+(movScale*Math.max(.7,Math.sqrt(17/dt))).toFixed(3));goodN=0;}
+  else if(dt<18.5&&movScale<1&&++goodN>60){movScale=Math.min(1,+(movScale*1.12).toFixed(3));goodN=0;}}
+ else if(++stillN>6&&scale!==1)setScale(1);
+ const idle=!full&&!learning&&!split&&frame>=12&&!moving;
  if(!idle){
   if(full)drawPT(pr,0,W,0,cam,r,u,f,sun,OP,OS,mv);
   else{if(split)drawPT(pr,0,W>>1,0,cam,r,u,f,sun,OP,OS,mv);drawPT(pf,split?W>>1:0,W,1,cam,r,u,f,sun,OP,OS,mv);}
   pRot=[...r,...u,...f];pCam=cam;seed++;cur=1-cur;frame++;}
- gl.useProgram(sh);gl.uniform1f(UL(sh,'uSpp'),Math.max(frame,1));gl.uniform1f(UL(sh,'uDn'),el('dn').checked&&full?1:0);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);
+ gl.useProgram(sh);gl.uniform1f(UL(sh,'uSpp'),Math.max(frame,1));gl.uniform1f(UL(sh,'uDn'),el('dn').checked&&full?1:0);gl.uniform1f(UL(sh,'uSc'),W/FW);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,FW,FH);
  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex[cur]);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,aux[cur]);gl.uniform1i(UL(sh,'t'),0);gl.uniform1i(UL(sh,'t2'),1);gl.drawArrays(gl.TRIANGLES,0,3);
  const pct=Math.round((Math.min(bakeN,BAKE_N)/BAKE_N+Math.min(vLayer,VZ)/VZ+(fKey===sKey||!fineOK?1:fineK/FINE_N))*100/3);
  el('st').textContent=failed?'⚠ فشل تجميع «'+failed+'» — افتح Console':
